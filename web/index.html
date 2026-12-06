@@ -1,0 +1,1180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>C9-RiftFearless v2 — Bo5 Fearless Draft MCTS, GRID Scouting &amp; JetBrains MCP War-Room</title>
+  <style>
+    :root {
+      --c9-blue: #00aeef;
+      --c9-blue-dim: rgba(0, 174, 239, 0.16);
+      --red: #ef4444;
+      --red-dim: rgba(239, 68, 68, 0.15);
+      --bg: #050a14;
+      --panel: #0c1526;
+      --panel-2: #08101e;
+      --border: #1e2d47;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --gold: #f59e0b;
+      --green: #10b981;
+      --purple: #a855f7;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      overflow-x: hidden;
+      font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: radial-gradient(circle at 12% 0%, #0b1c36 0%, var(--bg) 52%);
+      color: var(--text);
+      line-height: 1.4;
+    }
+    header {
+      background: linear-gradient(90deg, #061529 0%, #0c172b 60%, #091224 100%);
+      border-bottom: 2px solid var(--c9-blue);
+      padding: 0.85rem 1.35rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+    }
+    .brand { min-width: 0; flex: 1 1 320px; }
+    .brand-row { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; }
+    h1 { margin: 0; font-size: 1.18rem; letter-spacing: 0.01em; font-weight: 800; }
+    .sub { color: var(--muted); font-size: 0.78rem; margin-top: 0.2rem; }
+    .mode-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      padding: 0.18rem 0.55rem;
+      border-radius: 999px;
+      font-size: 0.7rem;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+      background: rgba(16, 185, 129, 0.15);
+      border: 1px solid rgba(16, 185, 129, 0.45);
+      color: #6ee7b7;
+      white-space: nowrap;
+    }
+    .mode-pill.fallback {
+      background: rgba(0, 174, 239, 0.14);
+      border-color: rgba(0, 174, 239, 0.45);
+      color: #7dd3fc;
+    }
+    .controls {
+      display: flex;
+      gap: 0.45rem;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    select, input[type="search"] {
+      background: #0b1629;
+      color: var(--text);
+      border: 1px solid #2c4063;
+      border-radius: 6px;
+      padding: 0.38rem 0.6rem;
+      font-size: 0.78rem;
+      font-family: inherit;
+    }
+    button {
+      background: var(--c9-blue);
+      color: #02111d;
+      border: none;
+      border-radius: 6px;
+      padding: 0.42rem 0.78rem;
+      font-weight: 700;
+      cursor: pointer;
+      font-size: 0.78rem;
+      white-space: nowrap;
+      transition: opacity 0.15s ease, transform 0.08s ease;
+    }
+    button:hover:not(:disabled) { opacity: 0.92; }
+    button:active:not(:disabled) { transform: translateY(1px); }
+    button.secondary { background: #162238; color: var(--text); border: 1px solid #2c4063; font-weight: 600; }
+    button.accent { background: #059669; color: #ecfdf5; border: 1px solid #34d399; }
+    button.purple { background: #4c1d95; color: #f3e8ff; border: 1px solid #8b5cf6; }
+    button:disabled { opacity: 0.42; cursor: not-allowed; }
+
+    .graveyard {
+      background: linear-gradient(90deg, #160c2b 0%, #110c21 100%);
+      border-bottom: 1px solid #3d1d66;
+      padding: 0.55rem 1.35rem;
+      font-size: 0.8rem;
+      display: flex;
+      gap: 0.45rem;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .chip {
+      background: #2e1065;
+      border: 1px solid #6d28d9;
+      color: #ede9fe;
+      padding: 0.14rem 0.5rem;
+      border-radius: 999px;
+      font-size: 0.72rem;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: minmax(250px, 0.88fr) minmax(420px, 1.56fr) minmax(260px, 0.92fr);
+      gap: 0.95rem;
+      padding: 1rem 1.35rem 0.7rem;
+      max-width: 1560px;
+      margin: 0 auto;
+      align-items: start;
+    }
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.9rem;
+      min-width: 0;
+    }
+    .panel h3 { margin: 0 0 0.55rem; font-size: 0.95rem; font-weight: 800; }
+    .panel h4 { margin: 0.78rem 0 0.38rem; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+    .slot {
+      padding: 0.42rem 0.6rem;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      margin-bottom: 0.34rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.4rem;
+      font-size: 0.83rem;
+      background: var(--panel-2);
+    }
+    .slot.blue { border-left: 3px solid var(--c9-blue); }
+    .slot.red { border-left: 3px solid var(--red); }
+    .slot-meta { font-size: 0.7rem; color: var(--muted); font-weight: 500; }
+    .ban-list { display: flex; flex-wrap: wrap; gap: 0.3rem; }
+    .ban-chip {
+      background: #131c30;
+      border: 1px solid #2a3a57;
+      color: #cbd5e1;
+      border-radius: 5px;
+      padding: 0.15rem 0.45rem;
+      font-size: 0.72rem;
+    }
+
+    .turn-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.4rem;
+      margin-bottom: 0.5rem;
+    }
+    .win-bar-track {
+      height: 7px;
+      width: 100%;
+      background: #2b1620;
+      border-radius: 999px;
+      overflow: hidden;
+      margin-bottom: 0.65rem;
+      border: 1px solid #1e2d47;
+    }
+    .win-bar-fill {
+      height: 100%;
+      background: linear-gradient(90deg, #0284c7, var(--c9-blue));
+      transition: width 0.2s ease;
+    }
+    .chart-box {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.55rem 0.65rem;
+      margin-bottom: 0.7rem;
+    }
+    .chart-head {
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.35rem;
+      font-size: 0.74rem;
+      color: var(--muted);
+      margin-bottom: 0.25rem;
+    }
+    .formula-bar {
+      color: var(--muted);
+      font-size: 0.73rem;
+      margin: 0.15rem 0 0.5rem;
+      overflow-x: auto;
+      white-space: nowrap;
+      padding-bottom: 0.1rem;
+    }
+    .rec-card {
+      border: 1px solid #263959;
+      background: var(--panel-2);
+      border-radius: 8px;
+      padding: 0.55rem 0.7rem;
+      margin-bottom: 0.44rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.6rem;
+    }
+    .rec-info { min-width: 0; }
+    .rec-sub { font-size: 0.73rem; color: var(--muted); margin-top: 0.12rem; }
+    .rec-actions { display: flex; align-items: center; gap: 0.48rem; flex-shrink: 0; }
+    .ev-badge { color: var(--gold); font-weight: 800; font-size: 0.85rem; white-space: nowrap; }
+
+    .pool-toolbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.4rem;
+      margin-top: 0.6rem;
+    }
+    .role-tabs { display: flex; gap: 0.25rem; flex-wrap: wrap; }
+    .role-tab {
+      background: #131e33;
+      color: var(--muted);
+      border: 1px solid #263959;
+      padding: 0.22rem 0.5rem;
+      font-size: 0.71rem;
+      font-weight: 700;
+      border-radius: 5px;
+    }
+    .role-tab.active { background: var(--c9-blue); color: #02111d; border-color: var(--c9-blue); }
+    .pool-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.3rem;
+      margin-top: 0.5rem;
+      max-height: 158px;
+      overflow-y: auto;
+      padding-right: 0.2rem;
+    }
+    .champ-btn {
+      background: #152238;
+      color: #e2e8f0;
+      border: 1px solid #2a3e60;
+      font-size: 0.73rem;
+      font-weight: 600;
+      padding: 0.27rem 0.52rem;
+    }
+
+    .cliff-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.45rem;
+      padding: 0.34rem 0.5rem;
+      border: 1px solid #1b2a44;
+      background: var(--panel-2);
+      border-radius: 6px;
+      margin-bottom: 0.32rem;
+      font-size: 0.75rem;
+    }
+    .cliff-badge {
+      padding: 0.1rem 0.42rem;
+      border-radius: 999px;
+      font-size: 0.66rem;
+      font-weight: 800;
+      letter-spacing: 0.03em;
+      white-space: nowrap;
+    }
+    .cliff-DEEP { background: rgba(16,185,129,0.16); color: #6ee7b7; border: 1px solid rgba(16,185,129,0.4); }
+    .cliff-VULNERABLE { background: rgba(245,158,11,0.16); color: #fcd34d; border: 1px solid rgba(245,158,11,0.45); }
+    .cliff-PINCH_CLIFF { background: rgba(239,68,68,0.18); color: #fca5a5; border: 1px solid rgba(239,68,68,0.5); }
+    .cliff-EXHAUSTED { background: #7f1d1d; color: #fecaca; border: 1px solid #ef4444; }
+
+    .edge-pill {
+      display: block;
+      margin: 0.25rem 0;
+      padding: 0.32rem 0.55rem;
+      border-radius: 6px;
+      font-size: 0.74rem;
+    }
+    .edge-blue { background: var(--c9-blue-dim); border: 1px solid rgba(0, 174, 239, 0.45); color: #bae6fd; }
+    .edge-red { background: var(--red-dim); border: 1px solid rgba(239, 68, 68, 0.45); color: #fecaca; }
+
+    .mcp-banner {
+      margin-top: 0.7rem;
+      padding: 0.6rem 0.7rem;
+      border-radius: 8px;
+      background: rgba(16, 185, 129, 0.08);
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      font-size: 0.74rem;
+      color: #d1fae5;
+    }
+    .mcp-banner code {
+      background: rgba(0, 0, 0, 0.35);
+      padding: 0.08rem 0.3rem;
+      border-radius: 4px;
+      font-size: 0.7rem;
+      color: #a7f3d0;
+    }
+
+    .bottom-wrap {
+      max-width: 1560px;
+      margin: 0 auto 1.2rem;
+      padding: 0 1.35rem;
+    }
+    .bo5-strip {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.85rem 1rem;
+    }
+    .bo5-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      margin-bottom: 0.65rem;
+    }
+    .bo5-cards {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 0.6rem;
+    }
+    .g-card {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.55rem 0.65rem;
+      font-size: 0.74rem;
+    }
+    .g-card.active { border-color: var(--c9-blue); box-shadow: 0 0 0 1px rgba(0, 174, 239, 0.35); }
+    .g-title { font-weight: 800; color: var(--c9-blue); display: flex; justify-content: space-between; }
+
+    /* Narrow split-screen (~820px) & tablet responsiveness */
+    @media (max-width: 1120px) {
+      .grid {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        padding: 0.85rem 1rem 0.6rem;
+      }
+      .center-panel { grid-column: 1 / -1; order: -1; }
+      .bo5-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .bottom-wrap { padding: 0 1rem; }
+    }
+    @media (max-width: 680px) {
+      .grid { grid-template-columns: minmax(0, 1fr); }
+      .bo5-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <div class="brand-row">
+        <h1>C9-RiftFearless v2 — Bo5 Fearless Draft MCTS War-Room</h1>
+        <span id="grid-mode-pill" class="mode-pill fallback">Standalone Pro-Meta</span>
+      </div>
+      <div class="sub">Cloud9 × JetBrains "Sky's The Limit" 2026 · 72-Champ Full Bo5 MCTS + Official GRID Streaming + PyCharm/Junie MCP</div>
+    </div>
+    <div class="controls">
+      <span id="series-badge" style="font-weight:800;color:var(--c9-blue);font-size:0.84rem;">Bo5 · Game 1/5</span>
+      <select id="opponent-select" aria-label="Select Opponent Profile">
+        <option value="shallow">Opp: Shallow ADC/MID Pool</option>
+        <option value="flyquest">Opp: FlyQuest (Pro Meta)</option>
+        <option value="tl">Opp: Team Liquid Alienware</option>
+        <option value="t1">Opp: T1 (Deep LCK Pool)</option>
+      </select>
+      <button id="btn-first-pick" class="secondary" title="Toggle 2026 Pro First Selection side">1st Pick: BLUE</button>
+      <button id="btn-auto-draft" class="accent">⚡ Auto-Sim Game</button>
+      <button id="btn-next-game" class="purple" disabled>Lock → Fearless Next</button>
+      <button id="btn-export" class="secondary">Export JSON</button>
+      <button id="btn-reset" class="secondary">Reset Bo5</button>
+    </div>
+  </header>
+
+  <div class="graveyard" id="graveyard-bar">
+    <strong>Fearless Series Graveyard (0/40 locked):</strong>
+    <span style="color:var(--muted)">Picks in Game 1 permanently lock out for Games 2–5 (up to 40 locked by Game 5).</span>
+  </div>
+
+  <main class="grid">
+    <!-- Left: Cloud9 BLUE -->
+    <section class="panel">
+      <h3 style="color:var(--c9-blue);" id="blue-title">Cloud9 Kia (BLUE)</h3>
+      <div id="blue-picks"></div>
+      <h4>Phase 1 &amp; 2 Bans</h4>
+      <div id="blue-bans" class="ban-list"></div>
+
+      <div class="mcp-banner">
+        <strong>JetBrains PyCharm &amp; Junie MCP v2 Ready</strong><br/>
+        <code>python3 jetbrains_mcp_server.py</code> exposes 5 tools:
+        <code>c9_fearless_recommend</code>, <code>c9_fearless_winrate_curve</code>,
+        <code>c9_grid_scout_team</code>, <code>c9_grid_replay_series</code> &amp;
+        <code>c9_fearless_ingest_grid_scouting</code>.
+      </div>
+    </section>
+
+    <!-- Center: Coupled MCTS Engine & Win-Rate Curve -->
+    <section class="panel center-panel">
+      <div class="turn-bar">
+        <h3 id="turn-banner" style="margin:0;">Step 1/20 · BLUE BAN</h3>
+        <span id="win-meter" style="font-weight:800;font-size:0.98rem;color:var(--c9-blue);">C9 MCTS Win Prob: 50.0%</span>
+      </div>
+      <div class="win-bar-track"><div id="win-bar-fill" class="win-bar-fill" style="width:50%;"></div></div>
+
+      <div class="chart-box">
+        <div class="chart-head">
+          <span><strong>Real-Time MCTS Win-Rate Evolution Curve</strong> (Steps 0→20 · 90% CI)</span>
+          <span id="swing-callout" style="color:var(--gold);font-weight:700;">Turning Point: Pre-Draft (50.0%)</span>
+        </div>
+        <svg id="mcts-svg" viewBox="0 0 640 155" width="100%" height="155" role="img" aria-label="MCTS Win Rate Curve"></svg>
+      </div>
+
+      <div class="formula-bar">
+        <code>SeriesEV = MCTS_Win% + ProCounterSynergyΔ + γ(g,5)·OpponentPinchΔ + β·RoleFlexEntropy</code>
+      </div>
+      <div id="recommendations"></div>
+
+      <div class="pool-toolbar">
+        <div class="role-tabs" id="role-tabs">
+          <button class="role-tab active" data-role="ALL">ALL</button>
+          <button class="role-tab" data-role="TOP">TOP</button>
+          <button class="role-tab" data-role="JNG">JNG</button>
+          <button class="role-tab" data-role="MID">MID</button>
+          <button class="role-tab" data-role="BOT">BOT</button>
+          <button class="role-tab" data-role="SUP">SUP</button>
+        </div>
+        <input id="champ-search" type="search" style="width:160px;" placeholder="Search champion..." aria-label="Filter champions" />
+      </div>
+      <div id="champ-pool" class="pool-grid"></div>
+    </section>
+
+    <!-- Right: Scouted Opponent RED & Fearless Cliff Radar -->
+    <section class="panel">
+      <h3 style="color:var(--red);" id="red-title">Opponent (RED — Shallow ADC/MID)</h3>
+      <div id="red-picks"></div>
+      <h4>Phase 1 &amp; 2 Bans</h4>
+      <div id="red-bans" class="ban-list"></div>
+
+      <h4>Opponent Fearless Pinch Cliff Radar</h4>
+      <div id="cliff-radar"></div>
+
+      <h4>Active Pro Counter &amp; Synergy Edges</h4>
+      <div id="matchup-edges" style="font-size:0.78rem;color:var(--muted);">Lock opposing picks to reveal active pro counter &amp; synergy edges.</div>
+    </section>
+  </main>
+
+  <section class="bottom-wrap">
+    <div class="bo5-strip">
+      <div class="bo5-head">
+        <div>
+          <strong style="font-size:0.88rem;">Full Bo5 Fearless Series Tracker &amp; Official GRID Replay Audit</strong>
+          <span id="bo5-sub" style="color:var(--muted);font-size:0.76rem;margin-left:0.5rem;">0 → 10 → 20 → 30 → 40 champions permanently locked across Games 1–5</span>
+        </div>
+        <div style="display:flex;gap:0.45rem;flex-wrap:wrap;">
+          <button id="btn-sim-bo5" class="secondary">Simulate Full 5-Game Bo5 Forecast</button>
+          <button id="btn-grid-audit" class="secondary">Run Live GRID Bo5 Audit</button>
+        </div>
+      </div>
+      <div class="bo5-cards" id="bo5-cards"></div>
+    </div>
+  </section>
+
+  <script>
+    const ROLES = ["TOP", "JNG", "MID", "BOT", "SUP"];
+    function buildSteps(firstPick) {
+      const fp = firstPick === "RED" ? "RED" : "BLUE";
+      const sp = fp === "BLUE" ? "RED" : "BLUE";
+      return [
+        [fp,"BAN"],[sp,"BAN"],[fp,"BAN"],[sp,"BAN"],[fp,"BAN"],[sp,"BAN"],
+        [fp,"PICK"],[sp,"PICK"],[sp,"PICK"],[fp,"PICK"],[fp,"PICK"],[sp,"PICK"],
+        [sp,"BAN"],[fp,"BAN"],[sp,"BAN"],[fp,"BAN"],
+        [sp,"PICK"],[fp,"PICK"],[fp,"PICK"],[sp,"PICK"]
+      ];
+    }
+
+    // 72 Pro LoL Meta Champions (supports full 5-game Bo5 Fearless Draft: 40 graveyard + 20 active = 60!)
+    const BASE_POOL = [
+      // TOP (15)
+      {name:"K'Sante",roles:["TOP"],p:0.24,arc:"FRONT_TO_BACK",c9:0.16},
+      {name:"Rumble",roles:["TOP","MID"],p:0.26,arc:"ENGAGE",c9:0.20},
+      {name:"Ambessa",roles:["TOP","JNG","MID"],p:0.24,arc:"DIVE",c9:0.17},
+      {name:"Jax",roles:["TOP","JNG"],p:0.22,arc:"SPLIT",c9:0.13},
+      {name:"Gnar",roles:["TOP"],p:0.21,arc:"FRONT_TO_BACK",c9:0.14},
+      {name:"Renekton",roles:["TOP"],p:0.19,arc:"DIVE",c9:0.15},
+      {name:"Jayce",roles:["TOP","MID"],p:0.21,arc:"POKE",c9:0.12},
+      {name:"Sion",roles:["TOP"],p:0.20,arc:"FRONT_TO_BACK",c9:0.14},
+      {name:"Ornn",roles:["TOP"],p:0.20,arc:"ENGAGE",c9:0.11},
+      {name:"Aatrox",roles:["TOP"],p:0.19,arc:"DIVE",c9:0.12},
+      {name:"Camille",roles:["TOP"],p:0.18,arc:"SPLIT",c9:0.10},
+      {name:"Shen",roles:["TOP","SUP"],p:0.18,arc:"DIVE",c9:0.11},
+      {name:"Aurora",roles:["TOP","MID"],p:0.22,arc:"ENGAGE",c9:0.15},
+      {name:"Gragas",roles:["TOP","JNG","MID"],p:0.19,arc:"FRONT_TO_BACK",c9:0.12},
+      {name:"Yorick",roles:["TOP"],p:0.15,arc:"SPLIT",c9:0.08},
+      // JNG (15)
+      {name:"Vi",roles:["JNG"],p:0.25,arc:"DIVE",c9:0.21},
+      {name:"Skarner",roles:["JNG","TOP"],p:0.24,arc:"ENGAGE",c9:0.18},
+      {name:"Sejuani",roles:["JNG"],p:0.23,arc:"FRONT_TO_BACK",c9:0.15},
+      {name:"Xin Zhao",roles:["JNG"],p:0.22,arc:"DIVE",c9:0.16},
+      {name:"Maokai",roles:["JNG","SUP"],p:0.21,arc:"POKE",c9:0.12},
+      {name:"Jarvan IV",roles:["JNG"],p:0.22,arc:"ENGAGE",c9:0.14},
+      {name:"Wukong",roles:["JNG","TOP"],p:0.22,arc:"ENGAGE",c9:0.17},
+      {name:"Nocturne",roles:["JNG"],p:0.21,arc:"DIVE",c9:0.14},
+      {name:"Lee Sin",roles:["JNG"],p:0.20,arc:"DIVE",c9:0.18},
+      {name:"Viego",roles:["JNG"],p:0.20,arc:"DIVE",c9:0.13},
+      {name:"Pantheon",roles:["JNG","SUP","TOP"],p:0.21,arc:"DIVE",c9:0.14},
+      {name:"Zyra",roles:["JNG","SUP"],p:0.17,arc:"POKE",c9:0.09},
+      {name:"Trundle",roles:["JNG","TOP"],p:0.18,arc:"FRONT_TO_BACK",c9:0.11},
+      {name:"Nidalee",roles:["JNG"],p:0.17,arc:"POKE",c9:0.11},
+      {name:"Dr. Mundo",roles:["JNG","TOP"],p:0.16,arc:"FRONT_TO_BACK",c9:0.09},
+      // MID (15)
+      {name:"Azir",roles:["MID"],p:0.25,arc:"FRONT_TO_BACK",c9:0.14},
+      {name:"Orianna",roles:["MID"],p:0.24,arc:"ENGAGE",c9:0.19},
+      {name:"Taliyah",roles:["MID","JNG"],p:0.24,arc:"FRONT_TO_BACK",c9:0.18},
+      {name:"Ahri",roles:["MID"],p:0.23,arc:"DIVE",c9:0.18},
+      {name:"Yone",roles:["MID","TOP"],p:0.23,arc:"DIVE",c9:0.16},
+      {name:"Viktor",roles:["MID"],p:0.22,arc:"FRONT_TO_BACK",c9:0.14},
+      {name:"Sylas",roles:["MID","JNG","TOP"],p:0.21,arc:"DIVE",c9:0.16},
+      {name:"Galio",roles:["MID","SUP"],p:0.21,arc:"ENGAGE",c9:0.15},
+      {name:"Ryze",roles:["MID"],p:0.20,arc:"FRONT_TO_BACK",c9:0.12},
+      {name:"Hwei",roles:["MID","BOT"],p:0.20,arc:"POKE",c9:0.12},
+      {name:"Syndra",roles:["MID"],p:0.20,arc:"POKE",c9:0.13},
+      {name:"Cassiopeia",roles:["MID","TOP"],p:0.19,arc:"FRONT_TO_BACK",c9:0.16},
+      {name:"Twisted Fate",roles:["MID"],p:0.19,arc:"SPLIT",c9:0.12},
+      {name:"Akali",roles:["MID","TOP"],p:0.19,arc:"DIVE",c9:0.13},
+      {name:"Annie",roles:["MID"],p:0.18,arc:"ENGAGE",c9:0.11},
+      // BOT (14)
+      {name:"Varus",roles:["BOT"],p:0.25,arc:"POKE",c9:0.17},
+      {name:"Ashe",roles:["BOT"],p:0.24,arc:"ENGAGE",c9:0.16},
+      {name:"Kalista",roles:["BOT"],p:0.24,arc:"DIVE",c9:0.14},
+      {name:"Corki",roles:["BOT","MID"],p:0.23,arc:"POKE",c9:0.19},
+      {name:"Lucian",roles:["BOT","MID"],p:0.22,arc:"DIVE",c9:0.15},
+      {name:"Kai'Sa",roles:["BOT"],p:0.22,arc:"DIVE",c9:0.15},
+      {name:"Ezreal",roles:["BOT"],p:0.21,arc:"POKE",c9:0.13},
+      {name:"Jinx",roles:["BOT"],p:0.21,arc:"FRONT_TO_BACK",c9:0.18},
+      {name:"Caitlyn",roles:["BOT"],p:0.20,arc:"POKE",c9:0.12},
+      {name:"Ziggs",roles:["BOT","MID"],p:0.20,arc:"POKE",c9:0.13},
+      {name:"Jhin",roles:["BOT"],p:0.20,arc:"POKE",c9:0.12},
+      {name:"Miss Fortune",roles:["BOT"],p:0.19,arc:"ENGAGE",c9:0.11},
+      {name:"Sivir",roles:["BOT"],p:0.19,arc:"FRONT_TO_BACK",c9:0.11},
+      {name:"Xayah",roles:["BOT"],p:0.19,arc:"FRONT_TO_BACK",c9:0.12},
+      // SUP (13)
+      {name:"Rell",roles:["SUP"],p:0.25,arc:"ENGAGE",c9:0.18},
+      {name:"Poppy",roles:["SUP","TOP","JNG"],p:0.24,arc:"FRONT_TO_BACK",c9:0.20},
+      {name:"Alistar",roles:["SUP"],p:0.23,arc:"ENGAGE",c9:0.17},
+      {name:"Nautilus",roles:["SUP"],p:0.22,arc:"DIVE",c9:0.18},
+      {name:"Renata Glasc",roles:["SUP"],p:0.22,arc:"FRONT_TO_BACK",c9:0.14},
+      {name:"Braum",roles:["SUP"],p:0.22,arc:"FRONT_TO_BACK",c9:0.15},
+      {name:"Rakan",roles:["SUP"],p:0.22,arc:"ENGAGE",c9:0.16},
+      {name:"Neeko",roles:["SUP","MID"],p:0.22,arc:"ENGAGE",c9:0.14},
+      {name:"Karma",roles:["SUP","MID"],p:0.21,arc:"POKE",c9:0.12},
+      {name:"Leona",roles:["SUP"],p:0.20,arc:"ENGAGE",c9:0.13},
+      {name:"Milio",roles:["SUP"],p:0.20,arc:"FRONT_TO_BACK",c9:0.12},
+      {name:"Nami",roles:["SUP"],p:0.19,arc:"POKE",c9:0.14},
+      {name:"Lulu",roles:["SUP"],p:0.19,arc:"FRONT_TO_BACK",c9:0.11}
+    ];
+
+    const OPP_PRESETS = {
+      shallow: {
+        label: "Opponent (RED — Shallow ADC/MID)",
+        comfort: { "K'Sante":0.21, Rumble:0.14, Skarner:0.20, Vi:0.15, Azir:0.27, Orianna:0.23, Ashe:0.28, Kalista:0.25, Rell:0.19, "Renata Glasc":0.16 }
+      },
+      flyquest: {
+        label: "FlyQuest (RED — Scouted LCS)",
+        comfort: { Rumble:0.18, "K'Sante":0.17, Renekton:0.18, Sion:0.15, "Xin Zhao":0.19, Sejuani:0.17, Vi:0.16, Nocturne:0.14, Taliyah:0.21, Viktor:0.19, Azir:0.21, Orianna:0.17, Ezreal:0.20, Varus:0.19, Kalista:0.18, Lucian:0.17, Alistar:0.19, Neeko:0.18, Rakan:0.17, "Renata Glasc":0.16 }
+      },
+      tl: {
+        label: "Team Liquid Alienware (RED)",
+        comfort: { "K'Sante":0.20, Rumble:0.18, Gnar:0.17, Skarner:0.19, Sejuani:0.18, Maokai:0.15, Taliyah:0.22, Ziggs:0.21, Orianna:0.17, Varus:0.19, Ashe:0.18, Kalista:0.17, Rell:0.20, Leona:0.18, Braum:0.16 }
+      },
+      t1: {
+        label: "T1 (RED — Deep LCK Pool)",
+        comfort: { Rumble:0.21, Ambessa:0.20, Gnar:0.19, Jax:0.19, Vi:0.20, "Lee Sin":0.19, "Xin Zhao":0.18, Sejuani:0.17, Azir:0.24, Orianna:0.22, Ahri:0.21, Taliyah:0.20, Varus:0.22, Kalista:0.21, Caitlyn:0.20, Lucian:0.19, "Renata Glasc":0.22, Poppy:0.21, Neeko:0.20, Alistar:0.19 }
+      }
+    };
+
+    const COUNTERS = {
+      "Poppy>Ambessa": [0.17, "Steadfast W blocks Ambessa dashes"],
+      "Poppy>Kalista": [0.16, "Steadfast W shuts down Martial Poise"],
+      "Poppy>Rakan": [0.15, "W interrupts Grand Entrance"],
+      "Poppy>Vi": [0.12, "W blocks Vault Breaker Q"],
+      "Poppy>Lee Sin": [0.13, "W grounds Resonating Strike kicks"],
+      "Renata Glasc>Vi": [0.15, "Hostile Takeover R & Bailout invert dive"],
+      "Renata Glasc>Kalista": [0.14, "Hostile Takeover R turns AS carry"],
+      "Renata Glasc>Wukong": [0.13, "Hostile Takeover punishes melee dive"],
+      "Vi>Jinx": [0.16, "Point-click R locks immobile hypercarry"],
+      "Vi>Varus": [0.15, "Unstoppable R punishes immobile poke ADC"],
+      "Vi>Ashe": [0.13, "Guaranteed R lock onto Ashe"],
+      "Vi>Viktor": [0.13, "Guaranteed dive onto immobile mage"],
+      "Rumble>K'Sante": [0.15, "Flamespitter %HP shred wins lane"],
+      "Rumble>Skarner": [0.13, "Equalizer melts low-mobility tank"],
+      "Rumble>Sion": [0.14, "Sustained magic shred melts high-HP frontline"],
+      "Galio>Ahri": [0.14, "Magic shield + Taunt neutralizes Ahri"],
+      "Galio>Rumble": [0.13, "Magic reduction absorbs Equalizer"],
+      "Galio>Aurora": [0.12, "MR mitigation neutralizes burst combo"],
+      "Braum>Rell": [0.13, "Concussive Blows punishes Rell engage"],
+      "Braum>Nautilus": [0.13, "Unbreakable E absorbs hook burst"],
+      "Braum>Lucian": [0.12, "Unbreakable E blocks The Culling burst"],
+      "Taliyah>Ambessa": [0.14, "Unraveled Earth punishes passive dashes"],
+      "Sylas>Alistar": [0.14, "Hijacked Unbreakable Will enables dive"],
+      "Yone>Orianna": [0.13, "Soul Unbound dodges Shockwave"],
+      "Ashe>Kalista": [0.12, "Frost Shot slow cripples Kalista hops"],
+      "Ambessa>Azir": [0.13, "Public Execution R reaches backline"],
+      "Milio>Ashe": [0.12, "Breath of Life cleanses Crystal Arrow"]
+    };
+
+    const SYNERGIES = {
+      "Ahri+Vi": [0.15, "Point-click R + Charm pick chain"],
+      "Galio+Vi": [0.14, "Vi R delivery for Hero's Entrance"],
+      "Orianna+Skarner": [0.14, "Ball-carrier Impale + Shockwave"],
+      "Orianna+Rumble": [0.14, "Shockwave + Equalizer choke wipe"],
+      "Nocturne+Orianna": [0.15, "Paranoia global ball delivery"],
+      "Jarvan IV+Orianna": [0.14, "Cataclysm + Shockwave wipe"],
+      "Ashe+Braum": [0.14, "Frost Shot + Concussive lvl-1 dominance"],
+      "Kalista+Renata Glasc": [0.15, "Lane prio + Bailout/Fate's Call"],
+      "Lucian+Milio": [0.15, "Fired Up range + burn lane burst"],
+      "Lucian+Nami": [0.15, "Tidecaller's Blessing burst combo"],
+      "Kai'Sa+Nautilus": [0.14, "Multi-CC passive stack into R dive"],
+      "Jinx+K'Sante": [0.12, "Warden peel for hypercarry"],
+      "Jinx+Lulu": [0.14, "Wild Growth hypercarry protect"],
+      "Corki+Maokai": [0.13, "Sapling vision + Big One siege"]
+    };
+
+    let activeOppKey = "shallow";
+    let activeRoleFilter = "ALL";
+    let searchText = "";
+    let liveGridAvailable = false;
+    let customBlueLabel = null;
+    let customRedComfort = null;
+    let customRedLabel = null;
+    let completedGamesLog = [];
+
+    let state = {
+      game: 1,
+      firstPick: "BLUE",
+      graveyard: new Set(),
+      bBans: [],
+      rBans: [],
+      bPicks: [],
+      rPicks: [],
+      curve: [{step:0, side:"START", kind:"INIT", champ:"Pre-Draft", wp:0.5, lo:0.43, hi:0.57, swing:0}]
+    };
+
+    function getRedComfort(name) {
+      if (customRedComfort) return customRedComfort[name] ?? 0.02;
+      return (OPP_PRESETS[activeOppKey]?.comfort[name]) ?? 0.02;
+    }
+
+    function unavailable() {
+      return new Set([...state.graveyard, ...state.bBans, ...state.rBans, ...state.bPicks, ...state.rPicks]);
+    }
+
+    function synKey(a, b) { return a < b ? `${a}+${b}` : `${b}+${a}`; }
+
+    function computeEdges(bPicks, rPicks) {
+      const edges = [];
+      for (const b of bPicks) {
+        for (const r of rPicks) {
+          if (COUNTERS[`${b}>${r}`]) edges.push({side:"BLUE", kind:"COUNTER", label:`${b} → ${r}`, w:COUNTERS[`${b}>${r}`][0], why:COUNTERS[`${b}>${r}`][1]});
+          if (COUNTERS[`${r}>${b}`]) edges.push({side:"RED", kind:"COUNTER", label:`${r} → ${b}`, w:COUNTERS[`${r}>${b}`][0], why:COUNTERS[`${r}>${b}`][1]});
+        }
+      }
+      for (const [side, arr] of [["BLUE", bPicks], ["RED", rPicks]]) {
+        for (let i=0; i<arr.length; i++) {
+          for (let j=i+1; j<arr.length; j++) {
+            const k = synKey(arr[i], arr[j]);
+            if (SYNERGIES[k]) edges.push({side, kind:"SYNERGY", label:`${arr[i]} + ${arr[j]}`, w:SYNERGIES[k][0], why:SYNERGIES[k][1]});
+          }
+        }
+      }
+      return edges.sort((a,b) => b.w - a.w);
+    }
+
+    function evalBoardBlueWinProb(bPicks, rPicks, bBans, rBans) {
+      let bScore = bPicks.reduce((s,n) => { const x=BASE_POOL.find(p=>p.name===n); return s + (x ? x.p+x.c9 : 0.14); }, 0);
+      let rScore = rPicks.reduce((s,n) => { const x=BASE_POOL.find(p=>p.name===n); return s + (x ? x.p+getRedComfort(n) : 0.14); }, 0);
+      bScore += bBans.reduce((s,n) => s + 0.16 * getRedComfort(n), 0);
+      rScore += rBans.reduce((s,n) => { const x=BASE_POOL.find(p=>p.name===n); return s + (x ? 0.16 * x.c9 : 0); }, 0);
+      let edgeDiff = 0;
+      for (const e of computeEdges(bPicks, rPicks)) edgeDiff += (e.side === "BLUE" ? e.w : -e.w);
+      const calEdge = 0.72 * Math.tanh(edgeDiff / 0.72);
+      return 1 / (1 + Math.exp(-1.85 * ((bScore - rScore) + calEdge)));
+    }
+
+    function mctsEstimate(bPicks, rPicks, bBans, rBans, stepIdx) {
+      const steps = buildSteps(state.firstPick);
+      const used = new Set([...state.graveyard, ...bBans, ...rBans, ...bPicks, ...rPicks]);
+      const remPool = BASE_POOL.filter(x => !used.has(x.name));
+      if (stepIdx >= 20 || remPool.length === 0) {
+        const p = evalBoardBlueWinProb(bPicks, rPicks, bBans, rBans);
+        return { wp: p, lo: p, hi: p };
+      }
+      const samples = [];
+      for (let r=0; r<24; r++) {
+        const bp = [...bPicks], rp = [...rPicks], bb = [...bBans], rb = [...rBans];
+        const bag = [...remPool];
+        for (let s=stepIdx; s<20 && bag.length>0; s++) {
+          const [sd, kd] = steps[s];
+          bag.sort((a,b) => (b.p + (sd==="BLUE"?b.c9:getRedComfort(b.name))) - (a.p + (sd==="BLUE"?a.c9:getRedComfort(a.name))));
+          const pickIdx = Math.floor(Math.abs(Math.sin(17*r + 31*s + bag.length)) * Math.min(4, bag.length));
+          const ch = bag.splice(pickIdx, 1)[0].name;
+          if (sd==="BLUE"&&kd==="BAN") bb.push(ch);
+          else if (sd==="RED"&&kd==="BAN") rb.push(ch);
+          else if (sd==="BLUE"&&kd==="PICK") bp.push(ch);
+          else rp.push(ch);
+        }
+        samples.push(evalBoardBlueWinProb(bp, rp, bb, rb));
+      }
+      samples.sort((a,b) => a - b);
+      const mean = samples.reduce((a,b)=>a+b, 0) / samples.length;
+      return { wp: mean, lo: samples[2], hi: samples[samples.length - 3] };
+    }
+
+    function scoreCandidate(c, side, kind) {
+      const unavail = unavailable();
+      unavail.add(c.name);
+      const gamesLeft = Math.max(0, 5 - state.game);
+      const ownPicks = side === "BLUE" ? state.bPicks : state.rPicks;
+      const oppPicks = side === "BLUE" ? state.rPicks : state.bPicks;
+
+      let maxPinch = 0;
+      for (const r of c.roles) {
+        const oppVal = (x) => x.p + (side === "BLUE" ? getRedComfort(x.name) : x.c9);
+        const alts = BASE_POOL.filter(x => !unavail.has(x.name) && x.roles.includes(r)).map(oppVal).sort((a,b) => b - a);
+        const repl = alts.length > 1 ? alts[1] : (alts[0] ?? 0);
+        const drop = Math.max(0, oppVal(c) - repl);
+        maxPinch = Math.max(maxPinch, drop * (kind === "PICK" ? (1 + 0.42 * gamesLeft) : 0.78));
+      }
+      const pinch = Math.min(0.18, 0.35 * maxPinch);
+      const flex = (kind === "PICK" && c.roles.length > 1) ? 0.022 * Math.log2(c.roles.length) : 0;
+
+      let tac = 0;
+      if (kind === "PICK") {
+        for (const o of oppPicks) {
+          if (COUNTERS[`${c.name}>${o}`]) tac += COUNTERS[`${c.name}>${o}`][0];
+          if (COUNTERS[`${o}>${c.name}`]) tac -= 0.7 * COUNTERS[`${o}>${c.name}`][0];
+        }
+        for (const a of ownPicks) {
+          const k = synKey(c.name, a);
+          if (SYNERGIES[k]) tac += SYNERGIES[k][0];
+        }
+      } else {
+        for (const a of ownPicks) if (COUNTERS[`${c.name}>${a}`]) tac += 0.85 * COUNTERS[`${c.name}>${a}`][0];
+      }
+      tac *= 0.25;
+
+      const idx = state.bBans.length + state.rBans.length + state.bPicks.length + state.rPicks.length;
+      const bp = [...state.bPicks], rp = [...state.rPicks], bb = [...state.bBans], rb = [...state.rBans];
+      if (side==="BLUE"&&kind==="BAN") bb.push(c.name);
+      else if (side==="RED"&&kind==="BAN") rb.push(c.name);
+      else if (side==="BLUE"&&kind==="PICK") bp.push(c.name);
+      else rp.push(c.name);
+
+      const est = mctsEstimate(bp, rp, bb, rb, idx + 1);
+      const winProb = side === "BLUE" ? est.wp : (1 - est.wp);
+      return { c, winProb, tac, pinch, flex, ev: winProb + tac + pinch + flex };
+    }
+
+    function selectChamp(name) {
+      const idx = state.bBans.length + state.rBans.length + state.bPicks.length + state.rPicks.length;
+      if (idx >= 20) return;
+      const steps = buildSteps(state.firstPick);
+      const [side, kind] = steps[idx];
+      if (side === "BLUE" && kind === "BAN") state.bBans.push(name);
+      else if (side === "RED" && kind === "BAN") state.rBans.push(name);
+      else if (side === "BLUE" && kind === "PICK") state.bPicks.push(name);
+      else state.rPicks.push(name);
+
+      const est = mctsEstimate(state.bPicks, state.rPicks, state.bBans, state.rBans, idx + 1);
+      const prev = state.curve[state.curve.length - 1].wp;
+      state.curve.push({
+        step: idx + 1, side, kind, champ: name,
+        wp: est.wp, lo: est.lo, hi: est.hi,
+        swing: +((est.wp - prev) * 100).toFixed(1)
+      });
+      render();
+    }
+
+    function renderCurveSvg() {
+      const svg = document.getElementById("mcts-svg");
+      const W = 640, H = 155, padL = 36, padR = 16, padT = 14, padB = 22;
+      const xOf = (s) => padL + (s / 20) * (W - padL - padR);
+      const yOf = (p) => padT + (1 - Math.max(0.1, Math.min(0.9, p))) * (H - padT - padB);
+
+      const pts = state.curve;
+      const upper = pts.map(p => `${xOf(p.step).toFixed(1)},${yOf(p.hi).toFixed(1)}`).join(" ");
+      const lower = [...pts].reverse().map(p => `${xOf(p.step).toFixed(1)},${yOf(p.lo).toFixed(1)}`).join(" ");
+      const line = pts.map(p => `${xOf(p.step).toFixed(1)},${yOf(p.wp).toFixed(1)}`).join(" ");
+
+      let dots = "";
+      let bestSwing = pts[0];
+      for (const p of pts) {
+        if (p.step > 0 && Math.abs(p.swing) > Math.abs(bestSwing.swing || 0)) bestSwing = p;
+        const col = p.side === "BLUE" ? "#00aeef" : (p.side === "RED" ? "#ef4444" : "#94a3b8");
+        dots += `<circle cx="${xOf(p.step).toFixed(1)}" cy="${yOf(p.wp).toFixed(1)}" r="${p.step===pts.length-1?4.6:3.2}" fill="${col}" stroke="#08101e" stroke-width="1"><title>Step ${p.step}: ${p.side} ${p.kind} ${p.champ} → C9 ${(p.wp*100).toFixed(1)}% (${p.swing>=0?'+':''}${p.swing}%)</title></circle>`;
+      }
+
+      document.getElementById("swing-callout").textContent = bestSwing.step > 0
+        ? `Biggest Swing: Step ${bestSwing.step} ${bestSwing.champ} (${bestSwing.swing>=0?'+':''}${bestSwing.swing}% C9)`
+        : "Turning Point: Pre-Draft (50.0%)";
+
+      svg.innerHTML = `
+        <line x1="${padL}" y1="${yOf(0.5)}" x2="${W-padR}" y2="${yOf(0.5)}" stroke="#334155" stroke-dasharray="4 4"/>
+        <text x="4" y="${yOf(0.8)+4}" fill="#64748b" font-size="10">80%</text>
+        <text x="4" y="${yOf(0.5)+4}" fill="#94a3b8" font-size="10">50%</text>
+        <text x="4" y="${yOf(0.2)+4}" fill="#64748b" font-size="10">20%</text>
+        <text x="${padL}" y="${H-5}" fill="#64748b" font-size="9">Step 0</text>
+        <text x="${xOf(10)-16}" y="${H-5}" fill="#64748b" font-size="9">Step 10</text>
+        <text x="${xOf(20)-26}" y="${H-5}" fill="#64748b" font-size="9">Step 20</text>
+        <polygon points="${upper} ${lower}" fill="rgba(0,174,239,0.18)" />
+        <polyline points="${line}" fill="none" stroke="#00aeef" stroke-width="2.4" />
+        ${dots}
+      `;
+    }
+
+    function renderCliffRadar() {
+      const unavail = unavailable();
+      const gamesLeft = Math.max(1, 5 - state.game + 1);
+      const html = ROLES.map(role => {
+        const availComfort = BASE_POOL.filter(c => !unavail.has(c.name) && c.roles.includes(role) && getRedComfort(c.name) >= 0.12)
+          .sort((a,b) => getRedComfort(b.name) - getRedComfort(a.name));
+        const depth = availComfort.length;
+        const status = depth === 0 ? "EXHAUSTED" : (depth <= 1 || depth < gamesLeft ? "PINCH_CLIFF" : (depth === 2 ? "VULNERABLE" : "DEEP"));
+        const names = availComfort.slice(0, 3).map(c => c.name).join(", ") || "None left!";
+        return `
+          <div class="cliff-row">
+            <div><strong>${role}</strong> <span style="color:var(--muted);">· ${names}</span></div>
+            <span class="cliff-badge cliff-${status}">${status.replace("_", " ")} (${depth})</span>
+          </div>`;
+      }).join("");
+      document.getElementById("cliff-radar").innerHTML = html;
+    }
+
+    function renderBo5Strip() {
+      const cards = [1, 2, 3, 4, 5].map(g => {
+        const rec = completedGamesLog.find(x => x.game === g);
+        const isCur = g === state.game;
+        if (rec) {
+          const bTag = rec.blueShort || "BLUE";
+          return `
+            <div class="g-card ${isCur ? 'active' : ''}">
+              <div class="g-title"><span>Game ${g}</span><span style="color:var(--green);">${rec.wp}% ${bTag}</span></div>
+              <div style="color:var(--muted);margin:0.2rem 0;">Graveyard in: ${rec.gy} · ${rec.fp} 1st</div>
+              <div style="font-size:0.7rem;color:#cbd5e1;">B: ${rec.bPicks.slice(0,3).join(", ")}…</div>
+              <div style="font-size:0.7rem;color:#fca5a5;">R: ${rec.rPicks.slice(0,3).join(", ")}…</div>
+            </div>`;
+        }
+        return `
+          <div class="g-card ${isCur ? 'active' : ''}">
+            <div class="g-title"><span>Game ${g}</span><span style="color:${isCur?'var(--gold)':'var(--muted)'};">${isCur ? 'LIVE' : 'LOCKED'}</span></div>
+            <div style="color:var(--muted);margin-top:0.25rem;">Graveyard entering: ${(g - 1) * 10} champs</div>
+            <div style="color:var(--muted);font-size:0.7rem;margin-top:0.15rem;">${isCur ? `Step ${state.bBans.length+state.rBans.length+state.bPicks.length+state.rPicks.length}/20` : 'Pending prior game'}</div>
+          </div>`;
+      }).join("");
+      document.getElementById("bo5-cards").innerHTML = cards;
+    }
+
+    function render() {
+      const steps = buildSteps(state.firstPick);
+      const idx = state.bBans.length + state.rBans.length + state.bPicks.length + state.rPicks.length;
+      document.getElementById("series-badge").textContent = `Bo5 · Game ${state.game}/5`;
+      document.getElementById("btn-first-pick").textContent = `1st Pick: ${state.firstPick}`;
+      document.getElementById("blue-title").textContent = customBlueLabel || "Cloud9 Kia (BLUE)";
+      document.getElementById("red-title").textContent = customRedLabel || OPP_PRESETS[activeOppKey].label;
+
+      const gBar = document.getElementById("graveyard-bar");
+      const remCount = BASE_POOL.length - unavailable().size;
+      if (state.graveyard.size === 0) {
+        gBar.innerHTML = `<strong>Fearless Series Graveyard (0/40 locked · ${remCount} pool open):</strong> <span style="color:var(--muted)">All 10 picks in Game ${state.game} permanently lock for Games ${state.game+1}–5.</span>`;
+      } else {
+        const chips = [...state.graveyard].slice(0, 18).map(n => `<span class="chip">${n}</span>`).join("");
+        const more = state.graveyard.size > 18 ? `<span class="chip">+${state.graveyard.size - 18} more</span>` : "";
+        gBar.innerHTML = `<strong>Fearless Graveyard (${state.graveyard.size}/40 locked · ${remCount} open):</strong> ${chips}${more}`;
+      }
+
+      document.getElementById("blue-picks").innerHTML = [0,1,2,3,4].map(i => {
+        const nm = state.bPicks[i];
+        const sp = BASE_POOL.find(x => x.name === nm);
+        return `<div class="slot blue"><span><strong>B${i+1}</strong> ${nm || "—"}</span><span class="slot-meta">${sp ? sp.roles.join("/") : ""}</span></div>`;
+      }).join("");
+      document.getElementById("red-picks").innerHTML = [0,1,2,3,4].map(i => {
+        const nm = state.rPicks[i];
+        const sp = BASE_POOL.find(x => x.name === nm);
+        return `<div class="slot red"><span><strong>R${i+1}</strong> ${nm || "—"}</span><span class="slot-meta">${sp ? sp.roles.join("/") : ""}</span></div>`;
+      }).join("");
+
+      document.getElementById("blue-bans").innerHTML = state.bBans.length
+        ? state.bBans.map(b => `<span class="ban-chip">${b}</span>`).join("")
+        : `<span style="color:var(--muted);font-size:0.78rem;">No bans yet</span>`;
+      document.getElementById("red-bans").innerHTML = state.rBans.length
+        ? state.rBans.map(b => `<span class="ban-chip">${b}</span>`).join("")
+        : `<span style="color:var(--muted);font-size:0.78rem;">No bans yet</span>`;
+
+      const curWpNum = state.curve[state.curve.length - 1].wp * 100;
+      const blueWinLabel = customBlueLabel ? "BLUE MCTS Win Prob" : "C9 MCTS Win Prob";
+      document.getElementById("win-meter").textContent = `${blueWinLabel}: ${curWpNum.toFixed(1)}%`;
+      document.getElementById("win-bar-fill").style.width = `${Math.max(8, Math.min(92, curWpNum)).toFixed(1)}%`;
+      renderCurveSvg();
+      renderCliffRadar();
+      renderBo5Strip();
+
+      const edges = computeEdges(state.bPicks, state.rPicks);
+      document.getElementById("matchup-edges").innerHTML = edges.length
+        ? edges.slice(0, 6).map(e => `<div class="edge-pill ${e.side==='BLUE'?'edge-blue':'edge-red'}"><strong>${e.label}</strong> (${e.kind} +${Math.round(e.w*100)}%) — ${e.why}</div>`).join("")
+        : "Lock opposing picks to reveal active pro counter &amp; synergy edges.";
+
+      document.getElementById("btn-next-game").disabled = !(idx >= 20 && state.game < 5 && (BASE_POOL.length - (state.graveyard.size + 10)) >= 20);
+      document.getElementById("btn-auto-draft").disabled = idx >= 20;
+
+      const unavail = unavailable();
+      const avail = BASE_POOL.filter(x => !unavail.has(x.name));
+      if (idx < 20) {
+        const [side, kind] = steps[idx];
+        document.getElementById("turn-banner").textContent = `Step ${idx+1}/20 · ${side} ${kind}`;
+        const pre = avail.slice().sort((a,b) => (b.p + (side==="BLUE"?b.c9:getRedComfort(b.name))) - (a.p + (side==="BLUE"?a.c9:getRedComfort(a.name)))).slice(0, 14);
+        const scored = pre.map(c => scoreCandidate(c, side, kind)).sort((a,b) => b.ev - a.ev).slice(0, 4);
+        document.getElementById("recommendations").innerHTML = scored.map(s => `
+          <div class="rec-card">
+            <div class="rec-info">
+              <strong>${s.c.name}</strong> <span style="color:var(--muted);font-size:0.74rem;">(${s.c.roles.join("/")} · ${s.c.arc})</span>
+              <div class="rec-sub">MCTS ${(s.winProb*100).toFixed(1)}% · Counter/Syn ${(s.tac>=0?'+':'')}${(s.tac*100).toFixed(1)}% · Pinch +${(s.pinch*100).toFixed(1)}%${s.flex>0 ? ` · Flex +${(s.flex*100).toFixed(1)}%` : ''}</div>
+            </div>
+            <div class="rec-actions">
+              <span class="ev-badge">EV ${(s.ev*100).toFixed(1)}</span>
+              <button data-select-champ="${s.c.name.replace(/"/g, '&quot;')}">${kind}</button>
+            </div>
+          </div>`).join("");
+      } else {
+        document.getElementById("turn-banner").textContent = `Game ${state.game}/5 Draft Complete!`;
+        const nextHint = state.game < 5
+          ? `All 20 pick/ban steps complete! Click <strong>Lock → Fearless Next</strong> to send all 10 picked champions into the permanent Series Graveyard.`
+          : `Bo5 Game 5 Draft Complete with <strong>${state.graveyard.size} champions locked</strong> in the Fearless Graveyard! Export scouting JSON or Reset Bo5.`;
+        document.getElementById("recommendations").innerHTML = `<p style="color:var(--gold);margin:0.4rem 0;font-size:0.84rem;">${nextHint}</p>`;
+      }
+
+      const q = searchText.trim().toLowerCase();
+      const filteredAvail = avail.filter(c => {
+        const roleOk = activeRoleFilter === "ALL" || c.roles.includes(activeRoleFilter);
+        const nameOk = !q || c.name.toLowerCase().includes(q);
+        return roleOk && nameOk;
+      });
+      document.getElementById("champ-pool").innerHTML = filteredAvail.map(c =>
+        `<button class="champ-btn" ${idx>=20?"disabled":""} data-select-champ="${c.name.replace(/"/g, '&quot;')}">${c.name}</button>`
+      ).join("");
+    }
+
+    function coveredRoles(picks) {
+      const cov = new Set();
+      const sorted = picks.map(n => BASE_POOL.find(x => x.name === n)).filter(Boolean).sort((a,b) => a.roles.length - b.roles.length);
+      for (const sp of sorted) {
+        const open = sp.roles.find(r => !cov.has(r));
+        if (open) cov.add(open);
+      }
+      return cov;
+    }
+
+    function autoSimCurrentGame() {
+      const steps = buildSteps(state.firstPick);
+      while ((state.bBans.length + state.rBans.length + state.bPicks.length + state.rPicks.length) < 20) {
+        const idx = state.bBans.length + state.rBans.length + state.bPicks.length + state.rPicks.length;
+        const [side, kind] = steps[idx];
+        const unavail = unavailable();
+        let avail = BASE_POOL.filter(x => !unavail.has(x.name));
+        if (!avail.length) break;
+        if (kind === "PICK") {
+          const ownPicks = side === "BLUE" ? state.bPicks : state.rPicks;
+          const cov = coveredRoles(ownPicks);
+          const missing = ROLES.filter(r => !cov.has(r));
+          const roleMatched = avail.filter(c => c.roles.some(r => missing.includes(r)));
+          if (roleMatched.length) avail = roleMatched;
+        }
+        const pre = avail.slice().sort((a,b) => (b.p + (side==="BLUE"?b.c9:getRedComfort(b.name))) - (a.p + (side==="BLUE"?a.c9:getRedComfort(a.name)))).slice(0, 12);
+        const top = pre.map(c => scoreCandidate(c, side, kind)).sort((a,b) => b.ev - a.ev)[0];
+        selectChamp(top.c.name);
+      }
+      const curWp = (state.curve[state.curve.length - 1].wp * 100).toFixed(1);
+      completedGamesLog = completedGamesLog.filter(x => x.game !== state.game);
+      completedGamesLog.push({ game: state.game, gy: state.graveyard.size, fp: state.firstPick, wp: curWp, blueShort: "C9", bPicks: [...state.bPicks], rPicks: [...state.rPicks] });
+      renderBo5Strip();
+    }
+
+    function advanceGame() {
+      const curWp = (state.curve[state.curve.length - 1].wp * 100).toFixed(1);
+      completedGamesLog = completedGamesLog.filter(x => x.game !== state.game);
+      completedGamesLog.push({ game: state.game, gy: state.graveyard.size, fp: state.firstPick, wp: curWp, bPicks: [...state.bPicks], rPicks: [...state.rPicks] });
+      for (const n of [...state.bPicks, ...state.rPicks]) state.graveyard.add(n);
+      state = {
+        game: state.game + 1,
+        firstPick: state.firstPick,
+        graveyard: state.graveyard,
+        bBans: [], rBans: [], bPicks: [], rPicks: [],
+        curve: [{step:0, side:"START", kind:"INIT", champ:"Pre-Draft", wp:0.5, lo:0.43, hi:0.57, swing:0}]
+      };
+      render();
+    }
+
+    document.addEventListener("click", (ev) => {
+      const btn = ev.target.closest("[data-select-champ]");
+      if (btn && !btn.disabled) selectChamp(btn.getAttribute("data-select-champ"));
+    });
+
+    document.getElementById("role-tabs").addEventListener("click", (ev) => {
+      const tab = ev.target.closest(".role-tab");
+      if (!tab) return;
+      activeRoleFilter = tab.getAttribute("data-role") || "ALL";
+      document.querySelectorAll(".role-tab").forEach(el => el.classList.toggle("active", el === tab));
+      render();
+    });
+
+    document.getElementById("champ-search").addEventListener("input", (ev) => {
+      searchText = ev.target.value || "";
+      render();
+    });
+
+    document.getElementById("opponent-select").addEventListener("change", async (ev) => {
+      const val = ev.target.value;
+      if (val.startsWith("live:")) {
+        const teamName = val.slice(5);
+        try {
+          const resp = await fetch(`/api/grid/scout?team=${encodeURIComponent(teamName)}`);
+          const data = await resp.json();
+          const flat = {};
+          for (const r of ROLES) Object.assign(flat, data.role_comfort?.[r] || {});
+          customRedComfort = flat;
+          customRedLabel = `${data.team_name} (RED · GRID ${data.sample_games}g)`;
+        } catch (_) {
+          customRedComfort = null;
+          customRedLabel = null;
+        }
+      } else {
+        activeOppKey = val;
+        customRedComfort = null;
+        customRedLabel = null;
+      }
+      render();
+    });
+
+    document.getElementById("btn-first-pick").addEventListener("click", () => {
+      const idx = state.bBans.length + state.rBans.length + state.bPicks.length + state.rPicks.length;
+      const nextFp = state.firstPick === "BLUE" ? "RED" : "BLUE";
+      if (idx === 0) {
+        state.firstPick = nextFp;
+      } else {
+        state = { game: state.game, firstPick: nextFp, graveyard: state.graveyard, bBans: [], rBans: [], bPicks: [], rPicks: [], curve: [{step:0, side:"START", kind:"INIT", champ:"Pre-Draft", wp:0.5, lo:0.43, hi:0.57, swing:0}] };
+      }
+      render();
+    });
+
+    document.getElementById("btn-auto-draft").addEventListener("click", autoSimCurrentGame);
+    document.getElementById("btn-next-game").addEventListener("click", advanceGame);
+
+    document.getElementById("btn-sim-bo5").addEventListener("click", () => {
+      completedGamesLog = [];
+      state = { game: 1, firstPick: state.firstPick, graveyard: new Set(), bBans: [], rBans: [], bPicks: [], rPicks: [], curve: [{step:0, side:"START", kind:"INIT", champ:"Pre-Draft", wp:0.5, lo:0.43, hi:0.57, swing:0}] };
+      for (let g = 1; g <= 5; g++) {
+        autoSimCurrentGame();
+        if (g < 5) advanceGame();
+      }
+      document.getElementById("bo5-sub").textContent = "Full 5-Game Bo5 Forecast complete — 40 champions locked entering Game 5!";
+    });
+
+    document.getElementById("btn-grid-audit").addEventListener("click", async () => {
+      const subEl = document.getElementById("bo5-sub");
+      if (!liveGridAvailable) {
+        subEl.textContent = "Static Pages mode: running 5-Game Bo5 Forecast (run `python3 warroom_server.py` with STL_DATA_DIR for live .jsonl.zst replay).";
+        document.getElementById("btn-sim-bo5").click();
+        return;
+      }
+      subEl.textContent = "Streaming official GRID Bo5 series 2953533 (Cloud9 Kia vs FlyQuest)...";
+      try {
+        const resp = await fetch("/api/grid/series-audit?series_id=2953533&rollouts=12");
+        const audit = await resp.json();
+        if (audit.error) throw new Error(audit.error);
+        completedGamesLog = audit.games.map(g => ({
+          game: g.game_number,
+          gy: g.graveyard_count,
+          fp: g.first_pick_side,
+          wp: (g.projected_blue_win_prob * 100).toFixed(1),
+          blueShort: g.blue_team.includes("Cloud9") ? "C9" : "FLY",
+          bPicks: g.blue_picks,
+          rPicks: g.red_picks
+        }));
+        const g5 = audit.games[audit.games.length - 1];
+        customBlueLabel = `${g5.blue_team} (BLUE · GRID)`;
+        customRedLabel = `${g5.red_team} (RED · GRID)`;
+        state = {
+          game: g5.game_number,
+          firstPick: g5.first_pick_side,
+          graveyard: new Set(g5.graveyard_entering),
+          bBans: g5.blue_bans,
+          rBans: g5.red_bans,
+          bPicks: g5.blue_picks,
+          rPicks: g5.red_picks,
+          curve: g5.curve.map(pt => ({ step: pt.step, side: pt.acting_side, kind: pt.action_type, champ: pt.champion, wp: pt.blue_win_prob, lo: pt.ci90_low, hi: pt.ci90_high, swing: pt.step_swing_pct }))
+        };
+        subEl.textContent = `Live GRID Audit Loaded: Series ${audit.series_id} (${audit.total_unique_picks} unique picks, ${audit.fearless_violation_count} violations · Game 5 loaded).`;
+        render();
+      } catch (err) {
+        subEl.textContent = `GRID audit note: ${err.message}`;
+      }
+    });
+
+    document.getElementById("btn-export").addEventListener("click", () => {
+      const blob = new Blob([JSON.stringify({
+        game: state.game,
+        firstPickSide: state.firstPick,
+        fearlessGraveyard: [...state.graveyard],
+        bluePicks: state.bPicks,
+        redPicks: state.rPicks,
+        mctsWinrateCurve: state.curve,
+        activeMatchupEdges: computeEdges(state.bPicks, state.rPicks),
+        bo5Summary: completedGamesLog
+      }, null, 2)], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `c9_fearless_game${state.game}_scouting.json`;
+      a.click();
+    });
+
+    document.getElementById("btn-reset").addEventListener("click", () => {
+      completedGamesLog = [];
+      customBlueLabel = null;
+      customRedLabel = null;
+      customRedComfort = null;
+      state = { game: 1, firstPick: "BLUE", graveyard: new Set(), bBans: [], rBans: [], bPicks: [], rPicks: [], curve: [{step:0, side:"START", kind:"INIT", champ:"Pre-Draft", wp:0.5, lo:0.43, hi:0.57, swing:0}] };
+      document.getElementById("bo5-sub").textContent = "0 → 10 → 20 → 30 → 40 champions permanently locked across Games 1–5";
+      render();
+    });
+
+    async function probeLiveGridServer() {
+      if (window.location.protocol === "file:") return;
+      try {
+        const resp = await fetch("/api/grid/status");
+        if (!resp.ok) return;
+        const st = await resp.json();
+        const pill = document.getElementById("grid-mode-pill");
+        if (st.live_grid_mounted) {
+          liveGridAvailable = true;
+          pill.className = "mode-pill";
+          pill.textContent = `GRID LIVE · ${st.lol_teams_indexed} Teams · ${st.lol_series_indexed} Series`;
+          const tResp = await fetch("/api/grid/teams");
+          if (tResp.ok) {
+            const tData = await tResp.json();
+            const sel = document.getElementById("opponent-select");
+            const grp = document.createElement("optgroup");
+            grp.label = "Live GRID Teams (STL_DATA_DIR)";
+            for (const t of (tData.teams || []).slice(0, 14)) {
+              const opt = document.createElement("option");
+              opt.value = `live:${t.name}`;
+              opt.textContent = `GRID: ${t.name} (${t.series_count}s)`;
+              grp.appendChild(opt);
+            }
+            sel.appendChild(grp);
+          }
+        }
+      } catch (_) {
+        // Static GitHub Pages or plain file server — seamlessly stay in Standalone Pro-Meta mode
+      }
+    }
+
+    render();
+    probeLiveGridServer();
+  </script>
+</body>
+</html>

@@ -1,0 +1,16 @@
+[project]
+name = "c9-riftfearless"
+version = "2.0.0"
+description = "Cloud9 x JetBrains Sky's The Limit 2026 — Pro LoL Bo5 Fearless Draft MCTS, GRID Streaming Adapter & JetBrains MCP War-Room"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+zstd = ["zstandard>=0.22.0"]
+dev = ["pytest>=8.0.0"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

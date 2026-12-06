@@ -1,0 +1,52 @@
+# =============================================================================
+# Sky's The Limit 2026 Hackathon — Official GRID Data License Protection
+# NEVER commit raw or derived GRID data into this repository!
+# Keep the official starter repo OUTSIDE this repo and point STL_DATA_DIR to it.
+# =============================================================================
+stl-hackathon-2026-grid-starter/
+*.zst
+*.jsonl
+*.jsonl.zst
+meta/
+series.csv
+lol/series.csv
+val/series.csv
+val-ability-supplements/
+data_cache/
+.grid_cache/
+grid_extracts/
+*.parquet
+*.sqlite
+*.sqlite3
+*.duckdb
+*.db
+
+# Python / pytest / build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+dist/
+build/
+*.egg-info/
+
+# JetBrains IDE local transient state (keep .idea/runConfigurations & .junie committed!)
+.idea/workspace.xml
+.idea/tasks.xml
+.idea/usage.statistics.xml
+.idea/shelf/
+.idea/caches/
+.idea/dictionaries/
+.idea/httpRequests/
+.idea/dataSources.local.xml
+
+# OS / temporary scratch
+.DS_Store
+Thumbs.db
+*.tmp
+*.log
+demo_frames/
