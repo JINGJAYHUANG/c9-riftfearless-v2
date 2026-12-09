@@ -24,7 +24,7 @@ from fearless_engine import (
     ingest_grid_series_records,
     tournament_draft_steps,
 )
-from grid_adapter import GridScoutingAdapter, parse_grid_series_stream
+from grid_adapter import GridScoutingAdapter, _find_zstd_binary, parse_grid_series_stream
 from warroom_server import create_handler
 
 
@@ -435,6 +435,8 @@ def test_jetbrains_mcp_server_stdio_jsonrpc_protocol_all_5_tools() -> None:
         "c9_fearless_ingest_grid_scouting",
         "c9_grid_scout_team",
         "c9_grid_replay_series",
+        "c9_grid_macro_scouting",
+        "c9_grid_causal_backtest",
     ):
         assert expected in tool_names
 
@@ -499,6 +501,22 @@ def test_warroom_http_server_endpoints(tmp_path: Path) -> None:
         assert resp.status == 200
         rec = json.loads(resp.read().decode("utf-8"))
         assert len(rec["recommendations"]) == 3
+        assert rec["search_stats"]["algorithm"] == "PUCT/UCB1-MCTS"
+        assert rec["search_stats"]["max_tree_depth"] >= 2
+
+        conn.request("GET", "/api/grid/macro?team=Cloud9%20Kia&opponent=FlyQuest")
+        resp = conn.getresponse()
+        assert resp.status == 200
+        mac = json.loads(resp.read().decode("utf-8"))
+        assert mac["team"]["team_name"] == "Cloud9 Kia"
+        assert mac["opponent"]["team_name"] == "FlyQuest"
+        assert mac["team"]["avg_dragons"] > 0
+
+        conn.request("GET", "/api/grid/backtest")
+        resp = conn.getresponse()
+        assert resp.status == 200
+        bt = json.loads(resp.read().decode("utf-8"))
+        assert bt["causal_zero_leakage"] is True
         conn.close()
     finally:
         server.shutdown()
@@ -558,3 +576,180 @@ def test_zero_grid_data_redistribution_hygiene() -> None:
             assert p.name.lower() not in forbidden_names, f"Forbidden GRID metadata CSV in repo: {p}"
             assert "stl-hackathon-2026-grid-starter" not in p.parts, f"GRID starter dir inside repo: {p}"
             assert "meta" not in p.relative_to(ROOT).parts, f"meta/ directory inside repo: {p}"
+
+
+def test_puct_mcts_multi_ply_tree_depth_and_visit_allocation() -> None:
+    """Verify recommend() executes genuine multi-ply PUCT/UCB1 tree search (not flat 1-ply rollouts)."""
+    engine = FearlessDraftEngine()
+    st = FearlessSeriesState(best_of=5, game_number=3, first_pick_side="RED", fearless_graveyard={"Azir", "Orianna", "Vi", "Skarner"})
+    recs = engine.recommend(st, rollouts_per_candidate=24, top_n=5, seed=99)
+    stats = engine.last_search_stats
+
+    assert stats["algorithm"] == "PUCT/UCB1-MCTS"
+    assert int(stats["total_simulations"]) >= 64
+    assert int(stats["max_tree_depth"]) >= 2
+    assert int(stats["nodes_expanded"]) > int(stats["root_children"])
+    assert len(recs) == 5
+    assert all(r.tree_visits >= 1 for r in recs)
+    assert any(r.max_tree_depth >= 2 for r in recs)
+
+
+def test_strict_causal_cutoffs_prevent_target_series_and_future_leakage(tmp_path: Path) -> None:
+    """Verify exclude_series_id + as_of_started_at strictly exclude target and future series."""
+    meta = tmp_path / "meta"
+    lol = tmp_path / "lol"
+    meta.mkdir()
+    lol.mkdir()
+
+    with (meta / "teams.csv").open("w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["title", "team_id", "name", "other_names", "series_count", "events", "first_seen", "last_seen"])
+        w.writerow(["lol", "10", "Team Alpha", "", "3", "Mock LCS", "2026-01-01", "2026-05-01"])
+        w.writerow(["lol", "20", "Team Beta", "", "3", "Mock LCS", "2026-01-01", "2026-05-01"])
+
+    with (meta / "games.csv").open("w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["title", "series_id", "game_id", "game_number", "map", "patch", "started_at", "finished", "winner_team_id", "team1_id", "team1_name", "team1_side", "team1_score", "team2_id", "team2_name", "team2_side", "team2_score", "session", "session_valid"])
+        # s1: earlier (Alpha wins with Rumble)
+        w.writerow(["lol", "s1", "g1", "1", "Summoner's Rift", "16.10", "2026-05-01T10:00:00Z", "True", "10", "10", "Team Alpha", "blue", "18", "20", "Team Beta", "red", "4", "1", "True"])
+        # s2: target series (Alpha loses with Gnar)
+        w.writerow(["lol", "s2", "g2", "1", "Summoner's Rift", "16.10", "2026-05-05T10:00:00Z", "True", "20", "10", "Team Alpha", "blue", "5", "20", "Team Beta", "red", "15", "1", "True"])
+        # s3: future series (Alpha wins with Sion)
+        w.writerow(["lol", "s3", "g3", "1", "Summoner's Rift", "16.10", "2026-05-10T10:00:00Z", "True", "10", "10", "Team Alpha", "red", "20", "20", "Team Beta", "blue", "8", "1", "True"])
+
+    with (meta / "rosters.csv").open("w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["title", "series_id", "game_id", "game_number", "team_id", "team_name", "side", "player_id", "player_name", "character_id", "character_name", "participation_status", "session"])
+        configs = [
+            ("s1", "g1", ["Rumble", "Vi", "Orianna", "Ashe", "Poppy"], ["K'Sante", "Skarner", "Azir", "Kalista", "Rell"]),
+            ("s2", "g2", ["Gnar", "Sejuani", "Ahri", "Varus", "Braum"], ["Renekton", "Xin Zhao", "Viktor", "Jinx", "Alistar"]),
+            ("s3", "g3", ["Sion", "Nocturne", "Taliyah", "Corki", "Nautilus"], ["Ornn", "Maokai", "Syndra", "Ezreal", "Rakan"]),
+        ]
+        for sid, gid, a_ch, b_ch in configs:
+            for i, ch in enumerate(a_ch, 1):
+                w.writerow(["lol", sid, gid, "1", "10", "Team Alpha", "blue", f"a{i}", f"Alpha{i}", ch, ch, "active", "1"])
+            for i, ch in enumerate(b_ch, 1):
+                w.writerow(["lol", sid, gid, "1", "20", "Team Beta", "red", f"b{i}", f"Beta{i}", ch, ch, "active", "1"])
+
+    adapter = GridScoutingAdapter(data_dir=tmp_path)
+    s2_ts = adapter.get_series_start_timestamp("s2")
+    assert s2_ts == "2026-05-05T10:00:00Z"
+
+    causal_prof = adapter.build_team_scouting_profile("Team Alpha", exclude_series_id="s2", as_of_started_at=s2_ts)
+    assert causal_prof.sample_games == 1
+    assert "Rumble" in causal_prof.role_comfort["TOP"]
+    assert "Gnar" not in causal_prof.role_comfort["TOP"]  # target series excluded
+    assert "Sion" not in causal_prof.role_comfort["TOP"]  # future series excluded
+
+    bt = adapter.run_causal_walkforward_backtest(warmup_series=1, use_cache=False)
+    assert bt["causal_zero_leakage"] is True
+    assert bt["series_evaluated"] == 3
+    assert bt["games_evaluated"] == 3
+
+
+def test_macro_telemetry_extraction_and_zstd_fallback_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify Category 2 Macro objective parsing and zstd fallback binary resolution."""
+    envelopes = [
+        {
+            "sequenceNumber": 1,
+            "seriesId": "macro-synth",
+            "events": [
+                {
+                    "type": "series-ended-game",
+                    "includesFullState": True,
+                    "seriesState": {
+                        "id": "macro-synth",
+                        "format": "best-of-3",
+                        "valid": True,
+                        "finished": True,
+                        "teams": [{"id": "1", "name": "Cloud9 Kia"}, {"id": "2", "name": "FlyQuest"}],
+                        "games": [
+                            {
+                                "id": "mg1",
+                                "sequenceNumber": 1,
+                                "duration": "PT28M15.4S",
+                                "clock": {"currentSeconds": 1695},
+                                "titleVersion": {"name": "16.10"},
+                                "teams": [
+                                    {
+                                        "id": "1", "name": "Cloud9 Kia", "side": "blue", "won": True, "kills": 16, "deaths": 5,
+                                        "totalMoneyEarned": 62000, "visionScorePerMinute": 9.2, "firstKill": True,
+                                        "objectives": [
+                                            {"type": "slayDragon", "completionCount": 4, "completedFirst": True},
+                                            {"type": "slayVoidGrub", "completionCount": 3, "completedFirst": True},
+                                            {"type": "slayRiftHerald", "completionCount": 1, "completedFirst": True},
+                                            {"type": "slayBaron", "completionCount": 1, "completedFirst": True},
+                                            {"type": "destroyTower", "completionCount": 9, "completedFirst": True},
+                                        ],
+                                    },
+                                    {
+                                        "id": "2", "name": "FlyQuest", "side": "red", "won": False, "kills": 5, "deaths": 16,
+                                        "totalMoneyEarned": 51000, "visionScorePerMinute": 8.1, "firstKill": False,
+                                        "objectives": [
+                                            {"type": "slayDragon", "completionCount": 1, "completedFirst": False},
+                                            {"type": "destroyTower", "completionCount": 2, "completedFirst": False},
+                                        ],
+                                    },
+                                ],
+                                "draftActions": [
+                                    {"sequenceNumber": 1, "type": "pick", "drafter": {"id": "1"}, "draftable": {"name": "Rumble"}},
+                                    {"sequenceNumber": 2, "type": "pick", "drafter": {"id": "2"}, "draftable": {"name": "Swain"}},
+                                ],
+                            }
+                        ],
+                    },
+                }
+            ],
+        }
+    ]
+    replay = parse_grid_series_stream(iter(envelopes), series_id_hint="macro-synth", source_mode="synthetic_feed")
+    g = replay.games[0]
+    assert g.duration_seconds == 1695
+    assert g.blue_macro["dragons"] == 4
+    assert g.blue_macro["voidgrubs"] == 3
+    assert g.blue_macro["heralds"] == 1
+    assert g.blue_macro["barons"] == 1
+    assert g.blue_macro["towers"] == 9
+    assert g.blue_macro["first_tower"] is True
+    assert g.objective_control_diff_blue > 10.0
+
+    # Verify fallback lookup still finds standard /opt/homebrew/bin/zstd or /usr/local/bin/zstd if PATH omits it
+    monkeypatch.setattr("grid_adapter.shutil.which", lambda _name: None)
+    fallback_bin = _find_zstd_binary()
+    if any(Path(c).is_file() for c in ("/opt/homebrew/bin/zstd", "/usr/local/bin/zstd", "/usr/bin/zstd")):
+        assert fallback_bin is not None
+
+
+def test_live_grid_causal_backtest_and_macro_scouting_when_present() -> None:
+    """When external STL_DATA_DIR is mounted, verify strict causal 728-series OOS & live Macro KPIs."""
+    adapter = GridScoutingAdapter()
+    if not adapter.is_live_available:
+        mac = adapter.build_team_macro_scouting("Cloud9 Kia")
+        assert mac["source_mode"] == "builtin_fallback"
+        assert mac["avg_dragons"] > 0
+        return
+
+    c9_macro = adapter.build_team_macro_scouting("Cloud9 Kia")
+    assert c9_macro["source_mode"] == "live_grid"
+    assert c9_macro["games_played"] >= 100
+    assert 0.0 < c9_macro["blue_win_rate"] <= 1.0
+    assert 0.0 < c9_macro["red_win_rate"] <= 1.0
+    if c9_macro["objective_telemetry_available"]:
+        assert c9_macro["avg_dragons"] > 0
+        assert c9_macro["avg_game_duration_sec"] > 1000
+
+    bt = adapter.run_causal_walkforward_backtest(warmup_series=100)
+    assert bt["causal_zero_leakage"] is True
+    assert bt["series_evaluated"] >= 700
+    pw = bt["post_warmup_metrics"]
+    assert pw["causal_draft_only"]["log_loss"] < pw["naive_50_50"]["log_loss"]
+    assert pw["causal_macro_plus_draft"]["log_loss"] < pw["causal_team_macro_only"]["log_loss"]
+    assert pw["causal_macro_plus_draft"]["accuracy"] > pw["naive_50_50"]["accuracy"] + 0.08
+
+    # Verify MCP stdio server handles new tools c9_grid_macro_scouting & c9_grid_causal_backtest
+    from jetbrains_mcp_server import handle_tool_call
+    mcp_macro = handle_tool_call("c9_grid_macro_scouting", {"team_query": "Cloud9 Kia", "opponent_query": "FlyQuest"}, adapter=adapter)
+    assert mcp_macro["team"]["team_name"] == "Cloud9 Kia"
+    assert mcp_macro["opponent"]["team_name"] == "FlyQuest"
+    mcp_bt = handle_tool_call("c9_grid_causal_backtest", {"warmup_series": 100}, adapter=adapter)
+    assert mcp_bt["series_evaluated"] >= 700

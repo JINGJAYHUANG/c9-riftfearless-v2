@@ -39,11 +39,13 @@ Configure inside **PyCharm / IntelliJ → Settings → Tools → AI Assistant �
 - **Environment**: `STL_DATA_DIR=../stl-hackathon-2026-grid-starter`
 
 Available MCP tools for Junie & coaching analysts:
-1. `c9_fearless_recommend` — Top-N coupled MCTS + Counter/Synergy + Fearless Pool-Pinch recommendations (supports `first_pick_side`, `blue_team`, `red_team`).
+1. `c9_fearless_recommend` — Top-N multi-ply PUCT/UCB1 MCTS + Counter/Synergy + Fearless Pool-Pinch recommendations (supports `first_pick_side`, `blue_team`, `red_team`).
 2. `c9_fearless_winrate_curve` — Step-by-step `0..20` MCTS Win-Rate Evolution Curve with 90% rollout CI and turning-point swing attribution.
 3. `c9_grid_scout_team` — Live `STL_DATA_DIR` (or fallback) team + starter champion-pool scouting and Game 1 Fearless Cliff risk.
-4. `c9_grid_replay_series` — Stream a real `.jsonl.zst` Bo3/Bo5 series feed and run side-aware MCTS turning-point audits across all games.
-5. `c9_fearless_ingest_grid_scouting` — Compute Empirical-Bayes role comfort priors from ad-hoc match payloads.
+4. `c9_grid_macro_scouting` — Category 2 LoL Macro Scouting KPIs (Dragons, Voidgrubs, Rift Herald, Baron, First Tower %, First Blood %, Blue vs Red WR, Deep-Fearless G3–G5 WR, duration, Objective Control Differential).
+5. `c9_grid_replay_series` — Stream a real `.jsonl.zst` Bo3/Bo5 series feed and run strictly causal (zero-leakage) side-aware MCTS + Macro audits across all games.
+6. `c9_grid_causal_backtest` — Run/inspect the chronological 728-series walk-forward OOS calibration benchmark (`started_at < series_start`, `series_id != target`).
+7. `c9_fearless_ingest_grid_scouting` — Compute Empirical-Bayes role comfort priors from ad-hoc match payloads.
 
 ---
 

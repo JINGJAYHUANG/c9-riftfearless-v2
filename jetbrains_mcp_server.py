@@ -118,8 +118,9 @@ TOOLS_MANIFEST: list[dict[str, Any]] = [
         "name": "c9_grid_replay_series",
         "description": (
             "Stream an official GRID LoL `.jsonl.zst` series feed directly from external STL_DATA_DIR "
-            "(never copying data into the repo), reconstruct every game's 20-step Fearless Draft & cumulative "
-            "Graveyard, and run side-aware MCTS win-rate turning-point audits."
+            "(never copying data into the repo), reconstruct every game's 20-step Fearless Draft, cumulative "
+            "Graveyard, and in-game Macro objective telemetry, and run strictly causal (zero-leakage) "
+            "side-aware PUCT MCTS win-rate turning-point audits."
         ),
         "inputSchema": {
             "type": "object",
@@ -127,9 +128,45 @@ TOOLS_MANIFEST: list[dict[str, Any]] = [
                 "series_id": {
                     "type": "string",
                     "default": "builtin-bo5-demo",
-                    "description": "GRID series_id (e.g., '2953533' for Cloud9 Kia vs FlyQuest 5-game Bo5).",
+                    "description": "GRID series_id (e.g., '2953533', '2796222', or '3000374').",
                 },
                 "rollouts_per_step": {"type": "integer", "default": 16, "minimum": 4, "maximum": 100},
+                "causal": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Strictly exclude target series and future games from scouting & matchups.",
+                },
+            },
+        },
+    },
+    {
+        "name": "c9_grid_macro_scouting",
+        "description": (
+            "Extract Category 2 LoL Macro Scouting KPIs from external read-only GRID `.jsonl.zst` feeds "
+            "and `meta/games.csv`: Dragons, Voidgrubs, Rift Herald, Baron, First Tower %, First Blood %, "
+            "Blue vs Red side win-rate, deep-Fearless (G3-G5) win-rate, average game duration, gold/vision "
+            "tempo, and Objective Control Differential. Optionally pass `opponent_query` for head-to-head comparison."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "team_query": {"type": "string", "description": "Primary team name, substring, or GRID team_id."},
+                "opponent_query": {"type": "string", "description": "Optional opponent team for head-to-head comparison."},
+            },
+            "required": ["team_query"],
+        },
+    },
+    {
+        "name": "c9_grid_causal_backtest",
+        "description": (
+            "Run the strict chronological walk-forward out-of-sample (OOS) benchmark across all valid GRID LoL "
+            "series (zero future or target-series leakage), reporting Accuracy, Brier score, and Log-Loss vs "
+            "Naive 50/50 and Causal Blue-Side Prior baselines."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "warmup_series": {"type": "integer", "default": 100, "minimum": 0, "maximum": 400},
             },
         },
     },
@@ -207,6 +244,7 @@ def handle_tool_call(
             "turn": st.current_turn(),
             "step_index": st.step_index,
             "graveyard_count": len(st.fearless_graveyard),
+            "search_stats": engine.last_search_stats,
             "opponent_cliff_report": engine.opponent_pool_cliff_report(st, target_side="RED"),
             "recommendations": [dataclasses.asdict(r) for r in recs],
         }
@@ -243,7 +281,24 @@ def handle_tool_call(
     if name == "c9_grid_replay_series":
         series_id = str(args.get("series_id", "builtin-bo5-demo"))
         rollouts = int(args.get("rollouts_per_step", 16))
-        return grid.audit_series_drafts(series_id=series_id, rollouts_per_step=rollouts)
+        causal = bool(args.get("causal", True))
+        return grid.audit_series_drafts(series_id=series_id, rollouts_per_step=rollouts, causal=causal)
+
+    if name == "c9_grid_macro_scouting":
+        team_query = str(args.get("team_query", "Cloud9 Kia"))
+        opp_query = args.get("opponent_query")
+        team_macro = grid.build_team_macro_scouting(team_query)
+        if opp_query:
+            return {
+                "source_mode": grid.source_mode,
+                "team": team_macro,
+                "opponent": grid.build_team_macro_scouting(str(opp_query)),
+            }
+        return team_macro
+
+    if name == "c9_grid_causal_backtest":
+        warmup = int(args.get("warmup_series", 100))
+        return grid.run_causal_walkforward_backtest(warmup_series=warmup)
 
     raise ValueError(f"Unknown MCP tool: {name}")
 

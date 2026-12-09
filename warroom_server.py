@@ -4,14 +4,16 @@
 Serves `web/index.html` and exposes live JSON endpoints powered by `grid_adapter.py` + `fearless_engine.py`:
   - GET  /api/grid/status        -> STL_DATA_DIR readiness (`live_grid` vs `builtin_fallback`)
   - GET  /api/grid/teams         -> Indexed LoL teams from `meta/teams.csv` (or fallback)
-  - GET  /api/grid/series        -> Indexed LoL series from `lol/series.csv` (filterable by `team`, `min_games`)
+  - GET  /api/grid/series        -> Indexed LoL series from `lol/series.csv` (filterable by `team`, `min_games`, `only_local`)
   - GET  /api/grid/scout         -> Empirical-Bayes scouting profile + starter champion pools (`?team=Cloud9 Kia`)
-  - GET  /api/grid/series-audit  -> Stream `.jsonl.zst` & run side-aware Bo5 Fearless MCTS audit (`?series_id=2953533`)
-  - POST /api/recommend          -> Real-time MCTS + Pro Counter-Matrix + Fearless Pool-Pinch recommendations
+  - GET  /api/grid/macro         -> Category 2 Macro Scouting KPIs: Dragons, Voidgrubs, Herald, Baron, First Tower, side WR, duration (`?team=...&opponent=...`)
+  - GET  /api/grid/backtest      -> Strict causal walk-forward OOS benchmark across all 728 valid GRID LoL series (zero leakage)
+  - GET  /api/grid/series-audit  -> Stream `.jsonl.zst` & run strictly causal side-aware Bo5 Fearless MCTS + Macro audit (`?series_id=2953533`)
+  - POST /api/recommend          -> Real-time PUCT/UCB1 MCTS + Pro Counter-Matrix + Fearless Pool-Pinch recommendations
   - POST /api/winrate-curve      -> Step-by-step 0..20 MCTS Win-Rate Evolution Curve
 
 Note: `web/index.html` (and `docs/index.html`) also operates 100% standalone on GitHub Pages
-without this server by automatically falling back to its built-in client-side MCTS engine.
+without this server by automatically falling back to its built-in client-side engine.
 """
 from __future__ import annotations
 
@@ -31,6 +33,15 @@ WEB_DIR = REPO_ROOT / "web"
 
 
 def create_handler(adapter: GridScoutingAdapter):
+    # Strictly RAM-only memoization so interactive UI /api/recommend clicks stay <50ms
+    engine_cache: dict[tuple[str, str], tuple[Any, dict[str, Any]]] = {}
+
+    def _get_engine(blue_team: str, red_team: str) -> tuple[Any, dict[str, Any]]:
+        key = (blue_team.strip().lower(), red_team.strip().lower())
+        if key not in engine_cache:
+            engine_cache[key] = adapter.create_scouted_engine(blue_team=blue_team, red_team=red_team)
+        return engine_cache[key]
+
     class WarRoomHandler(SimpleHTTPRequestHandler):
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             super().__init__(*args, directory=str(WEB_DIR), **kwargs)
@@ -82,17 +93,41 @@ def create_handler(adapter: GridScoutingAdapter):
                         "team_id": prof.team_id,
                         "team_name": prof.team_name,
                         "sample_games": prof.sample_games,
+                        "overall_win_rate": prof.overall_win_rate,
                         "player_pools": prof.player_pools,
                         "role_comfort": prof.role_comfort,
                     }
                 )
                 return
 
+            if parsed.path == "/api/grid/macro":
+                team_q = (qs.get("team") or ["Cloud9 Kia"])[0]
+                opp_q = (qs.get("opponent") or [None])[0]
+                team_macro = adapter.build_team_macro_scouting(team_q)
+                if opp_q:
+                    opp_macro = adapter.build_team_macro_scouting(opp_q)
+                    self._send_json(
+                        {
+                            "source_mode": adapter.source_mode,
+                            "team": team_macro,
+                            "opponent": opp_macro,
+                        }
+                    )
+                else:
+                    self._send_json(team_macro)
+                return
+
+            if parsed.path == "/api/grid/backtest":
+                warmup = int((qs.get("warmup_series") or ["100"])[0])
+                self._send_json(adapter.run_causal_walkforward_backtest(warmup_series=warmup))
+                return
+
             if parsed.path == "/api/grid/series-audit":
                 sid = (qs.get("series_id") or ["builtin-bo5-demo"])[0]
                 rollouts = int((qs.get("rollouts") or ["12"])[0])
+                causal = ((qs.get("causal") or ["true"])[0]).lower() != "false"
                 try:
-                    audit = adapter.audit_series_drafts(series_id=sid, rollouts_per_step=rollouts)
+                    audit = adapter.audit_series_drafts(series_id=sid, rollouts_per_step=rollouts, causal=causal)
                     self._send_json(audit)
                 except Exception as exc:
                     self._send_json({"error": str(exc)}, status=400)
@@ -106,7 +141,7 @@ def create_handler(adapter: GridScoutingAdapter):
             body = json.loads(self.rfile.read(length).decode("utf-8")) if length > 0 else {}
 
             try:
-                engine, meta = adapter.create_scouted_engine(
+                engine, meta = _get_engine(
                     blue_team=str(body.get("blue_team", "Cloud9 Kia")),
                     red_team=str(body.get("red_team", "FlyQuest")),
                 )
@@ -119,6 +154,7 @@ def create_handler(adapter: GridScoutingAdapter):
                 for ch in body.get("action_history") or []:
                     st = st.apply_action(str(ch))
 
+                cliff_side = str(body.get("target_cliff_side", "RED")).upper()
                 if parsed.path == "/api/recommend":
                     recs = engine.recommend(
                         st,
@@ -129,7 +165,8 @@ def create_handler(adapter: GridScoutingAdapter):
                         {
                             "meta": meta,
                             "turn": st.current_turn(),
-                            "opponent_cliff_report": engine.opponent_pool_cliff_report(st, target_side="RED"),
+                            "search_stats": engine.last_search_stats,
+                            "opponent_cliff_report": engine.opponent_pool_cliff_report(st, target_side=cliff_side),
                             "recommendations": [dataclasses.asdict(r) for r in recs],
                         }
                     )
@@ -139,6 +176,7 @@ def create_handler(adapter: GridScoutingAdapter):
                     curve = engine.simulate_draft_winrate_curve(
                         st, rollouts_per_step=int(body.get("rollouts_per_step", 24))
                     )
+                    curve["opponent_cliff_report"] = engine.opponent_pool_cliff_report(st, target_side=cliff_side)
                     curve["meta"] = meta
                     self._send_json(curve)
                     return

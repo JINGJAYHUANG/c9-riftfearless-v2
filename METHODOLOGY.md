@@ -32,12 +32,13 @@ $$\text{SeriesEV}(a \mid s_t, \mathcal{G}_g) = P_{\text{MCTS}}(\text{Win}_g \mid
 
 Where each component has an explicit, coach-auditable interpretation:
 
-1. **Smart-Policy Monte-Carlo Tree Search Rollouts ($P_{\text{MCTS}}$)**:
-   - Starting from the post-action draft state $s_t \oplus a$, the engine runs $K$ stochastic role-aware draft completions through Step 20.
-   - Rollout policies fill uncovered roles (`TOP`, `JNG`, `MID`, `BOT`, `SUP`) using each team's Empirical-Bayes comfort profile plus counter/synergy heuristics, sampling uniformly from the top-$k$ actions ($k=4$ for picks, $k=5$ for bans) to represent realistic pro draft uncertainty.
-   - Completed 5v5 boards are scored via bipartite greedy role matching + composition cohesion bonus (`+0.07` log-odds for 3+ champions sharing a strategic identity: `ENGAGE`, `FRONT_TO_BACK`, `POKE`, `DIVE`, `SPLIT`) + calibrated matchup edge differential:
-     $$P(\text{Blue Win}) = \sigma\!\Big(1.85 \cdot \big[(S_{\text{Blue}} - S_{\text{Red}}) + 0.72 \tanh(\Delta_{\text{Matchup}} / 0.72)\big]\Big)$$
-   - The smooth `0.72 * tanh(x / 0.72)` saturation cap prevents noisy pairwise counter/synergy sums from over-inflating extreme log-odds when hundreds of empirical GRID matchup edges are active simultaneously.
+1. **Multi-Ply Alternating-Side PUCT/UCB1 Monte-Carlo Tree Search ($P_{\text{MCTS}}$)**:
+   - Starting from the current draft state $s_t$, `FearlessDraftEngine._run_puct_mcts()` executes explicit **Selection → Expansion → Simulation → Backpropagation** cycles across multi-ply alternating BLUE/RED draft states (up to depth $d \le 4$):
+     $$\text{PUCT}(u, c) = Q_{\text{mover}}(c) + c_{\text{puct}} P(c) \frac{\sqrt{N(u)}}{1 + N(c)} + c_{\text{ucb}} \sqrt{\frac{\ln(1 + N(u))}{1 + N(c)}}$$
+     where $Q_{\text{mover}}(c) = \bar{v}_{\text{Blue}}(c)$ on BLUE turns and $1 - \bar{v}_{\text{Blue}}(c)$ on RED turns, and $P(c)$ is a softmax policy prior over role-filtered legal actions.
+   - Leaf states are completed through Step 20 via role-aware stochastic rollouts and scored via bipartite role matching + composition cohesion (`+0.07` log-odds for 3+ aligned archetypes) + calibrated matchup saturation + optional strictly-causal team macro strength prior:
+     $$P(\text{Blue Win}) = \sigma\!\Big(\ell_{\text{side}} + w_{\text{macro}}(\hat{r}_{\text{Blue}} - \hat{r}_{\text{Red}}) + \tau \cdot \big[(S_{\text{Blue}} - S_{\text{Red}}) + 0.72 \tanh(\Delta_{\text{Matchup}} / 0.72)\big]\Big)$$
+   - Temperature calibration ($\tau = 0.92$, validated strictly out-of-sample across all 728 series) prevents overconfident log-loss blowup (`0.6974` uncalibrated at $\tau=1.85$ vs `0.6753` calibrated Draft-Only and `0.6427` Macro+Draft!).
 
 2. **Immediate Tactical Counter & Synergy Tensor ($\Delta_{\text{Tac}}$)**:
    - Combines **50+ calibrated pro-league asymmetric counter pairs** (`PRO_COUNTER_MATRIX`, e.g., `Poppy -> Ambessa (+0.17)`, `Renata Glasc -> Vi (+0.15)`, `Taliyah -> Ambessa (+0.14)`) and **35+ pairwise synergies** (`PRO_SYNERGY_MATRIX`, e.g., `Vi + Ahri (+0.15)`, `Lucian + Milio (+0.15)`, `Nocturne + Orianna (+0.15)`), dynamically blended (`65%` domain prior + `35%` empirical lift) with live shrinkage-stabilized GRID pair statistics when `STL_DATA_DIR` is mounted.
@@ -74,47 +75,63 @@ flowchart LR
     FB["Deterministic Built-In\nPro-Meta Fallback"] -.->|"Auto-activates if\nSTL_DATA_DIR absent"| GA
     GA -->|"TeamScoutingProfile +\nEmpirical Matchup Matrix"| ENG["fearless_engine.py\n72-Champ Bo5 MCTS"]
     GA -->|"GridSeriesReplay\n(2026 First-Selection aware)"| ENG
-    ENG --> MCP["jetbrains_mcp_server.py\nJSON-RPC 2.0 stdio (5 tools)"]
+    ENG --> MCP["jetbrains_mcp_server.py\nJSON-RPC 2.0 stdio (7 tools)"]
     ENG --> API["warroom_server.py\nLocal HTTP/JSON API"]
     API --> UI["web/index.html & docs/index.html\nInteractive Coach War-Room"]
     MCP --> JB["PyCharm / IntelliJ / Junie"]
 ```
 
-### Key GRID Data Contract & Caveat Handling (`AGENTS.md` Compliance)
+### Key GRID Data Contract, Anti-Leakage & Macro Extraction (`AGENTS.md` Compliance)
 1. **Index-First Lookup**: Reads `meta/teams.csv`, `meta/games.csv`, `meta/rosters.csv`, and `lol/series.csv` joined strictly on `(title == "lol", string_id)` before touching any compressed feed.
 2. **Validity Filtering**: Excludes invalid or incomplete feed sessions (`session_valid == True` and `finished == True`), protecting scouting models from the 18 invalid LoL series documented in the GRID starter repository.
-3. **Zero-Disk Line Streaming**: `stream_jsonl_zst()` streams `.jsonl.zst` line-by-line via Python 3.14 `compression.zstd`, `zstandard`, or a zero-dependency `zstd -dc` pipe — never decompressing gigabytes to disk and never writing caches into the repo.
-4. **Multi-Session & Rollback Safety**: `parse_grid_series_stream()` detects `grid-started-feed` / `sequenceNumber == 1` restarts (such as multi-session LCS series `2885343`), selects the authoritative valid session, drops game IDs reverted by `series-!started-game`, and extracts authoritative box scores & `draftActions` from the final `includesFullState: true` snapshot.
-5. **Zero-Hardcode Automatic Role Inference**: Because GRID's `player.roles` array is empty (`[]`) in LoL feeds, `GridScoutingAdapter` infers each player's primary role from their cross-game champion history in `meta/rosters.csv` and performs per-game distinct-role assignment.
-6. **Empirical-Bayes Comfort Shrinkage**: Converts raw win/loss counts per `(role, champion)` into shrinkage-stabilized comfort bonuses:
-   $$\hat{p}_{\text{EB}} = \frac{\text{wins} + 2}{n + 4}, \qquad c_{r,a} = \text{clip}\!\big(0.55(\hat{p}_{\text{EB}} - 0.50) + \min(0.12,\; 0.022n),\; -0.10,\; +0.30\big)$$
+3. **Zero-Disk Line Streaming (Python 3.11–3.14 Portable)**: `stream_jsonl_zst()` streams `.jsonl.zst` line-by-line via Python 3.14 `compression.zstd`, `zstandard`, or a zero-dependency `zstd -dc` pipe probing both `PATH` and standard `/opt/homebrew/bin/zstd` / `/usr/local/bin/zstd` paths — never decompressing to disk and never writing caches into the repo.
+4. **Strict Causal Temporal Cutoffs (Zero Leakage)**: `build_team_scouting_profile()`, `extract_empirical_matchup_matrices()`, and `audit_series_drafts(causal=True)` strictly enforce `series_id != target_series_id` and `started_at < target_series_start`.
+5. **Multi-Session & Rollback Safety**: `parse_grid_series_stream()` detects `grid-started-feed` / `sequenceNumber == 1` restarts (such as multi-session LCS series `2885343`), selects the authoritative valid session, drops game IDs reverted by `series-!started-game`, and extracts authoritative box scores, `draftActions`, and in-game objective telemetry from the final `includesFullState: true` snapshot.
+6. **Zero-Hardcode Automatic Role Inference & Rate-Normalized Comfort**: Infers each player's primary role from cross-game champion history against all **155/155 GRID champions**, and normalizes familiarity by pick-share (`n / total_games`) so teams with fewer total series are not systematically penalized:
+   $$\hat{p}_{\text{EB}} = \frac{\text{wins} + 2}{n + 4}, \qquad c_{r,a} = \text{clip}\!\big(0.55(\hat{p}_{\text{EB}} - 0.50) + \min(0.12,\; 0.70 \cdot \tfrac{n}{N_{\text{team}}}),\; -0.10,\; +0.30\big)$$
+7. **Category 2 Macro Scouting Telemetry**: Combines full-corpus `meta/games.csv` metrics (Blue vs Red WR, early G1–G2 vs deep-Fearless G3–G5 WR, kill tempo) with live `.jsonl.zst` objective telemetry (`slayDragon`, `slayVoidGrub`, `slayRiftHerald`, `slayBaron`, `destroyTower`, `firstKill`, game duration, gold diff, vision/min, and weighted **Objective Control Differential**).
 
 ---
 
-## 4. Validation & Real-Series Benchmarks
+## 4. Validation & Strict Causal Walk-Forward OOS Benchmarks
 
-All benchmarks below were executed directly against our external sparse-checkout of `cloud9esports/stl-hackathon-2026-grid-starter`:
+All benchmarks below were executed strictly read-only against external `cloud9esports/stl-hackathon-2026-grid-starter` (`728` valid LoL series, `1,697` valid finished 5v5 games, `45` pro teams, Jan 2025 – Oct 2026).
 
-### 4.1 Automatic Roster Role Recovery (Zero Hardcoded Player Tables)
-- **Cloud9 Kia (`team_id=47351`, 120 recent valid LoL games)**:
-  - `TOP`: Thanatos (22 unique champs) · `JNG`: Blaber (20 unique) · `MID`: Loki (18 unique) · `BOT`: Zven (20 unique) · `SUP`: Vulcan (18 unique) — **5/5 roles accurately recovered**.
-- **FlyQuest (`team_id=340`, 113 recent valid LoL games)**:
-  - `TOP`: Bwipo (21 unique) · `JNG`: Inspired (17 unique) · `MID`: Quad (21 unique) · `BOT`: Massu (20 unique) · `SUP`: Busio (15 unique) — **5/5 roles accurately recovered**.
-- **Empirical Matchup Extraction**: `381` shrinkage-filtered counter edges and `131` duo synergy edges extracted across `728` valid LoL series (`45` pro teams across LCK, LEC, LTA, and LCS).
+### 4.1 Strict Chronological Walk-Forward Out-of-Sample Benchmark (`728` Series / `1,697` Games, Zero Leakage)
+Using `GridScoutingAdapter.run_causal_walkforward_backtest()`, series are processed strictly chronologically by `started_at`. Every game in series $S$ is scored using **only** games from series strictly earlier than $S$; comfort profiles, empirical matchup edges, team macro win-rates, and Blue-side priors are updated **only after** series $S$ finishes:
 
-### 4.2 Real 5-Game Fearless Bo5 Replay Audit (`series_id=2953533`, LCS Split 2 2026 — Cloud9 Kia 3–2 FlyQuest)
-Streaming `lol/events_2953533_grid.jsonl.zst` (4,300 JSON envelopes, Patch `16.10`):
-- **Fearless Integrity**: `50/50` unique picked champions across Games 1–5 (`0` Fearless violations).
-- **2026 First-Selection Detection**: Automatically detected `first_pick_side="RED"` across all 5 games.
-- **Side-Aware Draft Win-Prob Calibration**: Aligned with the actual winner side in **4 out of 5 games** (Games 2, 3, 4, and Game 5 at 40 Graveyard locks, where Cloud9 Kia on Red was projected at `56.0%` vs FlyQuest `44.0%` and won Game 5), with Game 1 projected near coin-flip (`53.0%`).
+| Model (Strictly Causal, Zero Leakage) | All 728 Series (`1,697`g) Acc | All Brier ↓ | All LogLoss ↓ | Post-Warmup (`628`s / `1,515`g) Acc | Post-Warmup Brier ↓ | Post-Warmup LogLoss ↓ |
+|---|---:|---:|---:|---:|---:|---:|
+| Naive `50/50` Baseline | `52.68%` | `0.2500` | `0.6931` | `52.28%` | `0.2500` | `0.6931` |
+| Causal Blue-Side Prior (`52.68%` global) | `52.68%` | `0.2500` | `0.6931` | `52.28%` | `0.2499` | `0.6930` |
+| **Causal Draft-Only** (Comfort + Matchups + Cohesion) | **`56.51%`** | **`0.2421`** | **`0.6770`** | **`57.03%`** | **`0.2412`** | **`0.6753`** |
+| Causal Team-Macro Prior Only (`Beta(6,6)` WR + Side) | `62.11%` | `0.2297` | `0.6515` | `62.77%` | `0.2281` | `0.6481` |
+| **Causal Full Macro + Fearless Draft** | **`63.94%`** | **`0.2275`** | **`0.6464`** | **`64.69%`** | **`0.2257`** | **`0.6427`** |
 
-### 4.3 Automated Test Suite & License Hygiene Verification
-- `tests/test_fearless_engine.py` validates **18 deterministic unit & integration tests** covering:
-  - 20-step tournament draft + Game 1→5 Bo5 Fearless Graveyard progression (`0 → 10 → 20 → 30 → 40`)
-  - 2026 `first_pick_side="RED"` mirror order & alias canonicalization (`K'Sante`, `Renata Glasc`, `Xin Zhao`, unseen GRID champions)
-  - Shallow-pool opponent pinch cliff prioritization & smooth `tanh` win-prob calibration
-  - Synthetic multi-session & `series-!started-game` rollback stream parsing
-  - Live external `STL_DATA_DIR` scouting & `.jsonl.zst` replay + unmounted fallback mode
-  - Native JetBrains MCP JSON-RPC 2.0 `stdio` protocol (`initialize`, `tools/list`, `tools/call` across all 5 tools, `resources/list`, `resources/read`)
-  - Local War-Room HTTP API endpoints (`/api/grid/status`, `/api/recommend`, `/api/winrate-curve`)
-  - Automated **Zero GRID Data Redistribution Hygiene Guard** asserting zero `.zst`, `.jsonl`, `meta/*.csv`, `series.csv`, or derived cache files exist inside the repository.
+Key statistical takeaways:
+- Pure **Draft-Only** signal (zero team-strength prior!) improves post-warmup OOS accuracy by **`+4.75%`**, Brier by **`-0.0087`**, and Log-Loss by **`-0.0177`** over the causal Blue-side baseline.
+- Adding the Fearless Draft engine on top of **Causal Team Macro Strength** provides clean orthogonal lift across all three metrics (**`+1.92%` Acc**, **`-0.0024` Brier**, **`-0.0054` Log-Loss**).
+
+### 4.2 Category 2 Live GRID Macro Scouting Findings (`.jsonl.zst` + `meta/games.csv`)
+- **Cloud9 Kia (`team_id=47351`, `142` valid games / `53` series + `14` `.jsonl.zst` feed games)**:
+  - **Side Asymmetry**: `72.46%` Blue WR (`69g`) vs `54.79%` Red WR (`73g`, **`+17.67%` Blue edge**).
+  - **Fearless Series Depth**: `66.33%` WR in G1–G2 vs `56.82%` in deep Fearless G3–G5; `2.79` Dragons/game (`57.1%` 1st Drake), `1.71` Voidgrubs/game (`64.3%` 1st Voidgrub), `9.04` vision/min, `32:47` avg duration.
+- **FlyQuest (`team_id=340`, `113` valid games / `44` series + `10` `.jsonl.zst` feed games)**:
+  - **Deep-Fearless Vulnerability**: `71.25%` WR in G1–G2 drops **`-16.70%`** to `54.55%` in Games 3–5! Stronger Rift Herald control (`60.0%`) vs `50.0%` 1st Dragon, `33:08` avg duration.
+- **Objective Control Differential Alignment**: Across all `14` streamed playoff games in local `.jsonl.zst` feeds (`2953533`, `2796222`, `3000374`), the team finishing with a positive Objective Control Differential won **`14 / 14` games (`100%`)**.
+
+### 4.3 Honest Strictly-Causal Replay Audits Across All 3 Local `.jsonl.zst` Series (Zero Leakage)
+Running `audit_series_drafts(causal=True)` (strictly excluding each target series and all future matches):
+- **`2953533`** (LCS Split 2 2026, Cloud9 Kia 3–2 FlyQuest, cutoff `< 2026-05-23`, `50/50` unique picks, `0` violations, `RED` 1st pick): **`3/5`** directional match (Game 5 projected coin-flip `50.7%` vs `49.3%`, C9 won on RED with `+10.2` Objective Diff).
+- **`2796222`** (LTA North 2025, FlyQuest 3–2 Cloud9 Kia, cutoff `< 2025-06-15`, `50/50` unique picks, `0` violations, `BLUE` 1st pick): **`4/5`** directional match.
+- **`3000374`** (2026 Playoffs upset, Team Liquid Alienware 3–1 Cloud9 Kia, cutoff `< 2026-09-27`, `40/40` unique picks, `0` violations): **`1/4`** directional match (TL entered as the pre-series underdog and outperformed macro projections with `+4,030` avg gold diff and `+1.95` Obj Diff).
+- **Combined 3-Series Causal Playoff Total**: **`8/14` (`57.1%`)** — consistent with the unbiased `57.0%–64.7%` 728-series OOS regime without in-sample inflation.
+
+### 4.4 Automated Test Suite & License Hygiene Verification
+- `tests/test_fearless_engine.py` validates **22 deterministic unit & integration tests** passing on both **Python 3.13** (with minimal `PATH` verifying `/opt/homebrew/bin/zstd` fallback!) and **Python 3.14**, covering:
+  - 20-step tournament draft + Game 1→5 Bo5 Fearless Graveyard (`0 → 10 → 20 → 30 → 40`) & 2026 RED First Pick
+  - Genuine multi-ply **PUCT/UCB1 MCTS** tree depth (`>= 2`) and node expansion verification
+  - Strict causal anti-leakage cutoff assertions (`exclude_series_id` + `as_of_started_at`)
+  - Category 2 Macro objective extraction (Dragons, Voidgrubs, Herald, Baron, First Tower, duration, Objective Diff) & full 728-series walk-forward OOS backtest assertions
+  - Native 7-tool JetBrains MCP JSON-RPC 2.0 `stdio` protocol & War-Room HTTP API endpoints (`/api/recommend`, `/api/winrate-curve`, `/api/grid/macro`, `/api/grid/backtest`, `/api/grid/series-audit`)
+  - Automated **Zero GRID Data Redistribution Hygiene Guard** and byte-identical `web/index.html == docs/index.html` parity check.

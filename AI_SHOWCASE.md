@@ -10,7 +10,7 @@
 Most hackathon projects use AI only as a one-way code generator. With **C9-RiftFearless v2**, we closed a **two-way JetBrains AI loop**:
 
 1. **Building WITH JetBrains PyCharm + Junie / Air**: We committed explicit agent guardrails in [`.junie/guidelines.md`](.junie/guidelines.md) and portable shared run configurations in [`.idea/runConfigurations/`](.idea/runConfigurations/), letting JetBrains Junie safely explore the external official GRID dataset (`../stl-hackathon-2026-grid-starter`), catch four subtle 2026 pro-esports data bugs, and verify every refactor through one-click PyCharm `pytest` runs without ever risking a GRID license violation.
-2. **Shipping A Native JetBrains MCP Server FOR Cloud9 Analysts**: We turned the Fearless Draft MCTS engine and live GRID streaming adapter into a zero-dependency JSON-RPC 2.0 `stdio` **Model Context Protocol (MCP) server** ([`jetbrains_mcp_server.py`](jetbrains_mcp_server.py)) exposing **5 tools and 2 resources** directly inside PyCharm AI Assistant, IntelliJ, WebStorm, and Junie.
+2. **Shipping A Native JetBrains MCP Server FOR Cloud9 Analysts**: We turned the Fearless Draft PUCT MCTS engine, live GRID Macro Scouting extractor, and 728-series causal validator into a zero-dependency JSON-RPC 2.0 `stdio` **Model Context Protocol (MCP) server** ([`jetbrains_mcp_server.py`](jetbrains_mcp_server.py)) exposing **7 tools and 2 resources** directly inside PyCharm AI Assistant, IntelliJ, WebStorm, and Junie.
 
 ---
 
@@ -43,9 +43,9 @@ Our Wave 1 prototype passed 4 unit tests on a 30-champion synthetic meta pool. T
 - **Discovery**: Inspecting `meta/rosters.csv` and `seriesState.games[0].teams[0].players` showed `roles: []` and non-lane ordering (`APA, Vulcan, Zven, Blaber, Thanatos`).
 - **Agent-Steered Fix**: Instead of brittle hardcoded player tables, we steered Junie to implement a two-stage role inference pipeline in `grid_adapter.py`: vote each player's primary role from their cross-game champion history against `CHAMPION_ROLE_PRIOR`, then resolve each 5-player game via ambiguity-ordered distinct-role matching. On live GRID data, it recovered **10/10 starters across Cloud9 Kia and FlyQuest** (`Thanatos/Blaber/Loki/Zven/Vulcan` and `Bwipo/Inspired/Quad/Massu/Busio`) with zero hardcoded names.
 
-### Bug 4: Summing 500+ Empirical GRID Matchup Edges Over-Inflated Sigmoid Log-Odds
-- **Discovery**: When we first merged `381` empirical counter edges and `131` duo synergy edges extracted from `728` valid LoL series into `evaluate_completed_draft_blue_win_prob()`, Game 3 of `2953533` collapsed to an overconfident `11.8%` Blue win probability—and `Ambessa` jungle triggered a false off-role penalty!
-- **Agent-Steered Fix**: We added smooth `0.72 * tanh(edge_diff / 0.72)` saturation to bound total pairwise matchup impact, registered 2026 jungle flexes (`Ambessa`, `Sylas`), and added side-aware per-game team binding in `audit_series_drafts()`. Re-running `2953533` yielded well-calibrated probabilities that matched the actual game winner side in **4 out of 5 games** (including Game 5 at 40 Graveyard locks!).
+### Bug 4: In-Sample Leakage & Log-Odds Overconfidence Caught by Strict Causal Walk-Forward Auditing
+- **Discovery**: Our initial 1-series sanity check looked good (`4/5` on `2953533`), but an adversarial self-audit revealed two statistical flaws: (a) `audit_series_drafts()` had not excluded the target `series_id` or future matches from `meta/games.csv`, causing subtle in-sample leakage; and (b) the uncalibrated `1.85` sigmoid slope yielded an overconfident `0.6974` OOS Log-Loss (worse than a `0.6931` coin flip!).
+- **Agent-Steered Fix**: We steered Junie to add strict `exclude_series_id` and `as_of_started_at` temporal cutoffs across all scouting/matchup loaders, smooth `0.72 * tanh` saturation + calibrated `0.92` temperature scaling, rate-normalized champion familiarity, genuine multi-ply **PUCT/UCB1 tree search**, and an automated **728-series (`1,697`-game) chronological walk-forward OOS backtest** (`run_causal_walkforward_backtest()`). Post-warmup OOS across `1,515` games cleanly improved to **`57.03%` Acc / `0.6753` LogLoss (Draft-Only)** and **`64.69%` Acc / `0.2257` Brier / `0.6427` LogLoss (Macro + Fearless Draft)** — verified with zero leakage and `22/22` pytest assertions!
 
 ---
 
@@ -83,8 +83,8 @@ Esports data scientists and coaching analysts already live in **PyCharm** when w
 | Supported Pro Champions | 30 static champions (capped at Game 2–3) | **72-champ full Bo5 pool + dynamic 155-champ GRID support** |
 | Official GRID Integration | Manual dict ingestion only | **Zero-disk `.jsonl.zst` streaming + `meta/*.csv` auto-scouting (728 valid LoL series, 45 teams)** |
 | 2026 Rules Fidelity | Hardcoded Blue First Pick | **Full 2026 First-Selection (`BLUE` / `RED`) + multi-session & `!` rollback guards** |
-| JetBrains MCP Capabilities | 3 basic tools | **5 MCP tools + 2 MCP resources (`grid-status`, `methodology`)** |
-| Automated Verification | 4 pytest tests | **18+ pytest tests incl. live GRID, fallback, MCP stdio, HTTP API & license hygiene guard** |
+| JetBrains MCP Capabilities | 3 basic tools | **7 MCP tools (incl. Macro Scouting & 728-Series Causal Backtest) + 2 MCP resources** |
+| Automated Verification | 4 pytest tests | **22 pytest tests incl. PUCT MCTS depth, anti-leakage, Macro KPIs, live GRID, MCP stdio & license guard** |
 | Shared IDE Ergonomics | None | **Committed `.idea/runConfigurations/` (3 one-click configs) + `.junie/guidelines.md`** |
 
 Every `.idea` run configuration, `.junie/guidelines.md` rule, MCP stdio handler, and pytest assertion is committed transparently in this repository for judges to inspect and execute directly inside JetBrains PyCharm.

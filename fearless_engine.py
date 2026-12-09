@@ -367,6 +367,41 @@ EXTENDED_CHAMPION_ROLES: dict[str, tuple[tuple[str, ...], str]] = {
     "Olaf": (("TOP", "JNG"), "DIVE"),
     "Rek'Sai": (("JNG", "TOP"), "DIVE"),
     "Kha'Zix": (("JNG",), "DIVE"),
+    # Remaining official 2025-2026 GRID LoL champions (complete 155/155 coverage)
+    "Zaahen": (("TOP", "JNG"), "DIVE"),
+    "Locke": (("MID",), "FRONT_TO_BACK"),
+    "Qiyana": (("JNG", "MID"), "DIVE"),
+    "Zed": (("MID", "JNG"), "DIVE"),
+    "Kled": (("TOP",), "DIVE"),
+    "Gangplank": (("TOP",), "POKE"),
+    "Sett": (("TOP", "SUP"), "ENGAGE"),
+    "Garen": (("TOP",), "FRONT_TO_BACK"),
+    "Xerath": (("MID", "SUP"), "POKE"),
+    "Taric": (("SUP",), "FRONT_TO_BACK"),
+    "Yuumi": (("SUP",), "FRONT_TO_BACK"),
+    "Morgana": (("SUP", "JNG", "MID"), "FRONT_TO_BACK"),
+    "Diana": (("JNG", "MID"), "DIVE"),
+    "Vex": (("MID",), "ENGAGE"),
+    "Soraka": (("SUP",), "FRONT_TO_BACK"),
+    "Warwick": (("JNG", "TOP"), "DIVE"),
+    "Lux": (("SUP", "MID"), "POKE"),
+    "Janna": (("SUP",), "FRONT_TO_BACK"),
+    "Fiddlesticks": (("JNG", "SUP"), "ENGAGE"),
+    "Zilean": (("SUP", "MID"), "FRONT_TO_BACK"),
+    "Veigar": (("MID", "BOT"), "FRONT_TO_BACK"),
+    "Tryndamere": (("TOP", "MID"), "SPLIT"),
+    "Riven": (("TOP",), "DIVE"),
+    "Twitch": (("BOT",), "FRONT_TO_BACK"),
+    "Sona": (("SUP",), "FRONT_TO_BACK"),
+    "Nilah": (("BOT",), "DIVE"),
+    "Malzahar": (("MID",), "FRONT_TO_BACK"),
+    "Kassadin": (("MID",), "DIVE"),
+    "Ekko": (("JNG", "MID"), "DIVE"),
+    "Talon": (("JNG", "MID"), "DIVE"),
+    "Singed": (("TOP",), "ENGAGE"),
+    "Rammus": (("JNG",), "ENGAGE"),
+    "Hecarim": (("JNG",), "DIVE"),
+    "Darius": (("TOP",), "FRONT_TO_BACK"),
 }
 
 
@@ -379,6 +414,9 @@ class TeamScoutingProfile:
     sample_games: int = 0
     source: str = "manual"
     player_pools: dict[str, dict[str, object]] = field(default_factory=dict)
+    # Optional strictly-causal team strength prior (Empirical-Bayes shrunk historical WR)
+    overall_win_rate: float | None = None
+    macro_stats: dict[str, object] = field(default_factory=dict)
 
 
 @dataclass
@@ -488,6 +526,8 @@ class DraftRecommendation:
     flex_entropy_bonus: float
     composite_series_ev: float
     rationale: str
+    tree_visits: int = 0
+    max_tree_depth: int = 0
 
 
 @dataclass(frozen=True)
@@ -502,6 +542,30 @@ class WinrateCurvePoint:
     step_swing_pct: float
 
 
+@dataclass
+class _MCTSNode:
+    """Tree node for alternating-side PUCT/UCB1 Monte-Carlo Tree Search."""
+
+    state: FearlessSeriesState
+    action: str | None = None
+    acting_side: str | None = None
+    parent: _MCTSNode | None = None
+    prior: float = 1.0
+    depth: int = 0
+    children: dict[str, _MCTSNode] = field(default_factory=dict)
+    untried_actions: list[tuple[str, float]] = field(default_factory=list)
+    visits: int = 0
+    blue_value_sum: float = 0.0
+
+    def mean_blue_value(self) -> float:
+        return self.blue_value_sum / self.visits if self.visits > 0 else 0.5
+
+    def max_subtree_depth(self) -> int:
+        if not self.children:
+            return self.depth
+        return max(ch.max_subtree_depth() for ch in self.children.values())
+
+
 class FearlessDraftEngine:
     def __init__(
         self,
@@ -510,12 +574,21 @@ class FearlessDraftEngine:
         red_profile: TeamScoutingProfile | None = None,
         empirical_counters: dict[tuple[str, str], tuple[float, str]] | None = None,
         empirical_synergies: dict[frozenset[str], tuple[float, str]] | None = None,
+        draft_logit_scale: float = 0.92,
+        blue_side_prior_logit: float = 0.0,
+        include_team_macro_prior: bool = True,
+        team_macro_weight: float = 2.4,
     ) -> None:
         self.pool: dict[str, ChampionSpec] = {canonicalize_champion(c.name): c for c in pool}
         self.blue_profile = blue_profile or TeamScoutingProfile("Cloud9 Kia")
         self.red_profile = red_profile or TeamScoutingProfile("Opponent")
+        self.draft_logit_scale = float(draft_logit_scale)
+        self.blue_side_prior_logit = float(blue_side_prior_logit)
+        self.include_team_macro_prior = bool(include_team_macro_prior)
+        self.team_macro_weight = float(team_macro_weight)
         self.counter_matrix: dict[tuple[str, str], tuple[float, str]] = dict(PRO_COUNTER_MATRIX)
         self.synergy_matrix: dict[frozenset[str], tuple[float, str]] = dict(PRO_SYNERGY_MATRIX)
+        self.last_search_stats: dict[str, object] = {}
 
         if empirical_counters:
             for (a, b), (w, why) in empirical_counters.items():
@@ -625,7 +698,8 @@ class FearlessDraftEngine:
         edges.sort(key=lambda e: float(e["delta_log_odds"]), reverse=True)
         return edges
 
-    def evaluate_completed_draft_blue_win_prob(self, state: FearlessSeriesState) -> float:
+    def evaluate_draft_components(self, state: FearlessSeriesState) -> dict[str, float]:
+        """Decompose completed-draft Blue win probability into calibrated draft vs causal macro prior."""
         b_score, _ = self._best_role_assignment_score(state.blue_picks, self.blue_profile)
         r_score, _ = self._best_role_assignment_score(state.red_picks, self.red_profile)
 
@@ -648,8 +722,32 @@ class FearlessDraftEngine:
             if counts and max(counts.values()) >= 3:
                 b_score += sign * 0.07
 
-        logit = (b_score - r_score) + calibrated_edge_diff
-        return 1.0 / (1.0 + math.exp(-1.85 * logit))
+        raw_draft_diff = (b_score - r_score) + calibrated_edge_diff
+        draft_logit = self.draft_logit_scale * raw_draft_diff
+
+        team_macro_logit = 0.0
+        if (
+            self.include_team_macro_prior
+            and self.blue_profile.overall_win_rate is not None
+            and self.red_profile.overall_win_rate is not None
+        ):
+            team_macro_logit = self.team_macro_weight * (
+                float(self.blue_profile.overall_win_rate) - float(self.red_profile.overall_win_rate)
+            )
+
+        draft_only_prob = 1.0 / (1.0 + math.exp(-(self.blue_side_prior_logit + draft_logit)))
+        combined_prob = 1.0 / (1.0 + math.exp(-(self.blue_side_prior_logit + team_macro_logit + draft_logit)))
+        return {
+            "raw_draft_diff": round(raw_draft_diff, 5),
+            "draft_logit": round(draft_logit, 5),
+            "team_macro_logit": round(team_macro_logit, 5),
+            "blue_side_prior_logit": round(self.blue_side_prior_logit, 5),
+            "draft_only_blue_win_prob": draft_only_prob,
+            "combined_blue_win_prob": combined_prob,
+        }
+
+    def evaluate_completed_draft_blue_win_prob(self, state: FearlessSeriesState) -> float:
+        return self.evaluate_draft_components(state)["combined_blue_win_prob"]
 
     def role_flex_entropy(self, champion: str) -> float:
         spec = self.ensure_champion(champion)
@@ -924,20 +1022,16 @@ class FearlessDraftEngine:
                 break
         return forecast
 
-    def recommend(
+    def _candidate_priors(
         self,
         state: FearlessSeriesState,
-        rollouts_per_candidate: int = 36,
-        top_n: int = 5,
-        seed: int = 42,
-        max_candidates: int = 24,
-    ) -> list[DraftRecommendation]:
+        max_width: int,
+    ) -> list[tuple[str, float]]:
+        """Rank legal role-aware actions and compute softmax policy priors for PUCT expansion."""
         turn = state.current_turn()
         if turn is None:
             return []
         acting_side, action_type = turn
-        rng = random.Random(seed + state.step_index + 100 * state.game_number)
-
         own_picks = state.blue_picks if acting_side == "BLUE" else state.red_picks
         own_prof = self.blue_profile if acting_side == "BLUE" else self.red_profile
         opp_prof = self.red_profile if acting_side == "BLUE" else self.blue_profile
@@ -950,41 +1044,185 @@ class FearlessDraftEngine:
             if filtered:
                 candidates = filtered
 
-        # Pre-filter large 72+ pools cleanly to top `max_candidates` by prior + comfort + tactical edge for fast MCTS
-        if len(candidates) > max_candidates:
-            def pre_score(ch: str) -> float:
-                spec = self.pool[ch]
-                prof = own_prof if action_type == "PICK" else opp_prof
-                comfort = max((self._profile_comfort(prof, r, ch) for r in spec.roles), default=0.0)
-                tac = self.immediate_counter_synergy_delta(state, ch, acting_side, action_type)
-                pinch = self.compute_series_pinch_bonus(state, ch, acting_side, action_type)
-                return spec.base_power + comfort + tac + pinch
+        scored: list[tuple[str, float]] = []
+        for ch in candidates:
+            spec = self.pool[ch]
+            prof = own_prof if action_type == "PICK" else opp_prof
+            comfort = max((self._profile_comfort(prof, r, ch) for r in spec.roles), default=0.0)
+            tac = self.immediate_counter_synergy_delta(state, ch, acting_side, action_type)
+            pinch = self.compute_series_pinch_bonus(state, ch, acting_side, action_type)
+            scored.append((ch, spec.base_power + comfort + tac + pinch))
 
-            candidates = sorted(candidates, key=pre_score, reverse=True)[:max_candidates]
+        scored.sort(key=lambda x: x[1], reverse=True)
+        trimmed = scored[: max(1, max_width)]
+        if not trimmed:
+            return []
+
+        max_s = trimmed[0][1]
+        exps = [math.exp(3.2 * (s - max_s)) for _, s in trimmed]
+        z = sum(exps) or 1.0
+        return [(ch, e / z) for (ch, _), e in zip(trimmed, exps)]
+
+    @staticmethod
+    def _select_child_puct(
+        node: _MCTSNode,
+        c_puct: float = 0.35,
+        c_ucb: float = 0.14,
+    ) -> _MCTSNode:
+        """Alternating-side PUCT + UCB1 child selection."""
+        turn = node.state.current_turn()
+        acting_side = turn[0] if turn else "BLUE"
+        parent_n = max(1, node.visits)
+        sqrt_n = math.sqrt(parent_n)
+        log_n = math.log(1.0 + parent_n)
+
+        best_child: _MCTSNode | None = None
+        best_score = -1e18
+        for child in node.children.values():
+            q_blue = child.mean_blue_value()
+            q_mover = q_blue if acting_side == "BLUE" else (1.0 - q_blue)
+            puct_bonus = c_puct * child.prior * (sqrt_n / (1.0 + child.visits))
+            ucb_bonus = c_ucb * math.sqrt(log_n / (1.0 + child.visits))
+            score = q_mover + puct_bonus + ucb_bonus
+            if score > best_score:
+                best_score = score
+                best_child = child
+        assert best_child is not None
+        return best_child
+
+    def _run_puct_mcts(
+        self,
+        state: FearlessSeriesState,
+        total_simulations: int,
+        root_width: int,
+        internal_width: int,
+        max_tree_depth: int,
+        rng: random.Random,
+    ) -> tuple[_MCTSNode, dict[str, object]]:
+        """Run multi-ply alternating-side PUCT/UCB1 MCTS (Selection, Expansion, Simulation, Backprop)."""
+        root_priors = self._candidate_priors(state, max_width=root_width)
+        root = _MCTSNode(
+            state=state.clone(),
+            action=None,
+            acting_side=None,
+            parent=None,
+            prior=1.0,
+            depth=0,
+            untried_actions=list(root_priors),
+        )
+        nodes_expanded = 0
+
+        for _ in range(max(len(root_priors), total_simulations)):
+            # 1. Selection — traverse tree via alternating-side PUCT/UCB1
+            node = root
+            while (
+                not node.state.is_complete
+                and not node.untried_actions
+                and node.children
+                and node.depth < max_tree_depth
+            ):
+                node = self._select_child_puct(node)
+
+            # 2. Expansion — expand highest-prior untried child when within depth budget
+            if not node.state.is_complete and node.untried_actions and node.depth < max_tree_depth:
+                act, prior = node.untried_actions.pop(0)
+                turn = node.state.current_turn()
+                mover_side = turn[0] if turn else "BLUE"
+                child_state = node.state.apply_action(act)
+                child_depth = node.depth + 1
+                child_untried = (
+                    self._candidate_priors(child_state, max_width=internal_width)
+                    if (not child_state.is_complete and child_depth < max_tree_depth)
+                    else []
+                )
+                child = _MCTSNode(
+                    state=child_state,
+                    action=act,
+                    acting_side=mover_side,
+                    parent=node,
+                    prior=prior,
+                    depth=child_depth,
+                    untried_actions=child_untried,
+                )
+                node.children[act] = child
+                node = child
+                nodes_expanded += 1
+
+            # 3. Simulation — role-aware stochastic completion to Step 20
+            if node.state.is_complete:
+                blue_wp = self.evaluate_completed_draft_blue_win_prob(node.state)
+            else:
+                blue_wp = self._smart_rollout(node.state, rng)
+
+            # 4. Backpropagation — update visit counts and Blue win-prob sums back to root
+            cur: _MCTSNode | None = node
+            while cur is not None:
+                cur.visits += 1
+                cur.blue_value_sum += blue_wp
+                cur = cur.parent
+
+        stats: dict[str, object] = {
+            "algorithm": "PUCT/UCB1-MCTS",
+            "total_simulations": root.visits,
+            "root_children": len(root.children),
+            "nodes_expanded": nodes_expanded,
+            "max_tree_depth": root.max_subtree_depth(),
+        }
+        return root, stats
+
+    def recommend(
+        self,
+        state: FearlessSeriesState,
+        rollouts_per_candidate: int = 36,
+        top_n: int = 5,
+        seed: int = 42,
+        max_candidates: int = 24,
+        max_tree_depth: int = 4,
+    ) -> list[DraftRecommendation]:
+        turn = state.current_turn()
+        if turn is None:
+            return []
+        acting_side, action_type = turn
+        rng = random.Random(seed + state.step_index + 100 * state.game_number)
+
+        effective_root_width = min(max_candidates, 16 if rollouts_per_candidate >= 12 else 10)
+        effective_root_width = max(effective_root_width, top_n)
+        sims_per_root = max(3, rollouts_per_candidate // 3)
+        total_simulations = max(effective_root_width * 3, min(320, effective_root_width * sims_per_root))
+        internal_width = 4 if rollouts_per_candidate >= 12 else 3
+
+        root, search_stats = self._run_puct_mcts(
+            state=state,
+            total_simulations=total_simulations,
+            root_width=effective_root_width,
+            internal_width=internal_width,
+            max_tree_depth=max(1, max_tree_depth),
+            rng=rng,
+        )
+        self.last_search_stats = search_stats
 
         recs: list[DraftRecommendation] = []
-        for ch in candidates:
-            nxt = state.apply_action(ch)
-            blue_wins = sum(self._smart_rollout(nxt, rng) for _ in range(rollouts_per_candidate))
-            p_blue = blue_wins / max(1, rollouts_per_candidate)
+        for ch, child in root.children.items():
+            p_blue = child.mean_blue_value()
             win_prob = p_blue if acting_side == "BLUE" else (1.0 - p_blue)
 
             tac = self.immediate_counter_synergy_delta(state, ch, acting_side, action_type)
             pinch = self.compute_series_pinch_bonus(state, ch, acting_side, action_type)
             flex = round(0.022 * self.role_flex_entropy(ch), 4) if action_type == "PICK" else 0.0
             composite = round(win_prob + tac + pinch + flex, 4)
+            child_depth = child.max_subtree_depth()
 
             spec = self.pool[ch]
             roles_str = "/".join(spec.roles)
             if action_type == "PICK":
                 reason = (
-                    f"{roles_str} {spec.archetype}; MCTS Win {win_prob*100:.1f}% "
+                    f"{roles_str} {spec.archetype}; PUCT MCTS {win_prob*100:.1f}% ({child.visits}v/d{child_depth}) "
                     f"+ Counter/Syn {tac*100:+.1f}% + Fearless Pinch +{pinch*100:.1f}%"
                     + (f" + {len(spec.roles)}-way Flex" if len(spec.roles) > 1 else "")
                 )
             else:
                 reason = (
-                    f"Denies {roles_str} ({spec.archetype}); MCTS Win {win_prob*100:.1f}% "
+                    f"Denies {roles_str} ({spec.archetype}); PUCT MCTS {win_prob*100:.1f}% ({child.visits}v/d{child_depth}) "
                     f"+ Threat Denial {tac*100:+.1f}% + Pool Pinch +{pinch*100:.1f}%"
                 )
 
@@ -999,10 +1237,12 @@ class FearlessDraftEngine:
                     flex_entropy_bonus=flex,
                     composite_series_ev=composite,
                     rationale=reason,
+                    tree_visits=child.visits,
+                    max_tree_depth=child_depth,
                 )
             )
 
-        recs.sort(key=lambda r: r.composite_series_ev, reverse=True)
+        recs.sort(key=lambda r: (r.composite_series_ev, r.tree_visits), reverse=True)
         return recs[:top_n]
 
 
