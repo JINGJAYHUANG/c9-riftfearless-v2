@@ -4,7 +4,7 @@
 **Primary Track**: Category 2 — *League of Legends Macro Scouting & Draft Management System* (`$6,000` 1st + GDC trip / `$2,000` runner-up)  
 **Bonus Track**: *Best AI-Powered Workflow Story* (`$1,000` Cash Bonus — PyCharm `.idea/`, `.junie/guidelines.md` & Native 7-Tool JetBrains MCP Server)
 
-> **Methodology Write-Up**: [METHODOLOGY.md](METHODOLOGY.md) · **AI Workflow Story (`$1,000` Bonus)**: [AI_SHOWCASE.md](AI_SHOWCASE.md) · **License**: [MIT LICENSE](LICENSE) · **Static GitHub Pages Demo**: [`docs/index.html`](docs/index.html)
+> **1080p Narrated Demo Video**: [Watch C9-RiftFearless v2.1 on YouTube](https://www.youtube.com/watch?v=6LLtXYYRKxI) · **Methodology Write-Up**: [METHODOLOGY.md](METHODOLOGY.md) · **AI Workflow Story (`$1,000` Bonus)**: [AI_SHOWCASE.md](AI_SHOWCASE.md) · **License**: [MIT LICENSE](LICENSE) · **Static GitHub Pages Demo**: [`docs/index.html`](docs/index.html)
 
 ---
 
